@@ -149,8 +149,8 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, backToOverview);
         }
         selectedPage = page;
-        dashboard.show(page);
         if (page == Page.DIAGNOSIS) inspect();
+        dashboard.show(page);
     }
 
     @Override protected void onResume() {
