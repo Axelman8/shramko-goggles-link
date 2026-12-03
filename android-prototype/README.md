@@ -30,6 +30,8 @@ Deze proef geeft de Goggles de USB-hostrol en laat de Fold als USB-accessoire co
 
 Vanaf APK 0.6 kan Android **Goggles WiFi proef** ook kiezen bij de standaard DJI USB-aansluiting `DJI / com.dji.logiclink`. Dat verandert welke app Android bij het aansluiten opent. Voor Eyepiece-video vereist de app de afzonderlijke **Shramko Goggles Link / Eyepiece USB**-verbinding van de bridge. De standaard DJI-aansluiting wordt alleen herkend.
 
+Bij de rechtstreekse kabelproef op 2026-12-03 opende Android **Goggles WiFi proef**. De aansluiting bleef `DJI / com.dji.logiclink`. Op het geteste Android-profiel was DJI Fly op dat moment niet geïnstalleerd, dus de appkeuze met beide apps aanwezig is nog niet getest.
+
 Voor een proef met een Linux-testhost en een aangesloten Android-telefoon:
 
 1. Bouw `goggles-mods/eyepiece_usb_host.c` met `cc -O2 -Wall -Wextra -o eyepiece_usb_host goggles-mods/eyepiece_usb_host.c`. Installeer APK 0.5 op Android.
