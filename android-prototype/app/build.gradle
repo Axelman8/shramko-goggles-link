@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'org.shramko.goggleslink.probe'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'org.shramko.goggleslink.probe'
+        minSdk 36
+        targetSdk 36
+        versionCode 1
+        versionName '0.1-probe'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
