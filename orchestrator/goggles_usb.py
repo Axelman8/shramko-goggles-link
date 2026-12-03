@@ -222,21 +222,23 @@ def _libusb0_links(dll, wanted, bus_name='', strict=False):
     """Links for every (ep_out, ep_in) pair in `wanted` found through `dll`. Also the summary.
 
     libusb0 names its nodes \\\\.\\libusb0-NNNN, not by PnP instance id, so a node is mapped to the
-    chosen device by its USB product string, which is the PnP bus name of the device pick_device
-    chose. Never by USB serial: the Goggles 3 and the Integra report the same serial string, and
+    chosen device by its USB product string when multiple DJI devices are present. That string
+    must match the PnP bus name. Never by USB serial: the Goggles 3 and the Integra report the
+    same serial string, and
     Windows gives the serial-based instance id to whichever enumerates first (train-1-fix D9). With
     `strict` (more than one DJI device on USB) a node whose product string is missing or different
-    is left alone; with one DJI device an unreadable product string is accepted."""
+    is left alone. With one DJI device, the already selected PnP device is unambiguous: Windows
+    may give each libusb child the generic product string "BULK Interface" instead of the bus name."""
     import usb.core
     be = _libusb0_backend(dll)
     devices = list(usb.core.find(find_all=True, idVendor=duml.VID, idProduct=duml.PID, backend=be) or [])
     links, summary, adb = [], [], False
     # On Windows each bulk interface is its own libusb device node with a single interface.
     for dev in devices:
-        if bus_name or strict:
+        if strict:
             got = (_product_of(dev) or '').strip().lower()
             same = bool(got and bus_name and got == bus_name.strip().lower())
-            if not same and (strict or got):
+            if not same:
                 continue
         try:
             cfg = dev.get_active_configuration()
