@@ -24,6 +24,19 @@ Een tweede USB-idee is het bestaande Eyepiece-netwerkprotocol over USB-tethering
 
 Vanaf APK `0.4-eyepiece-ping` stuurt de Fold iedere drie seconden een Eyepiece-`PING` en stopt hij de schermdeling als vijftien seconden lang geen bijbehorende `PONG` terugkomt. De bestaande Goggles-ontvanger ondersteunt `PING`/`PONG` al. De proefontvanger op de pc kreeg op 2026-12-03 in twintig seconden 99 videoframes en zeven PING-berichten van de Fold. Dit controleert de verbinding aan de telefoonkant; de Goggles-watchdog gebruikt deze berichten nog niet als vervanging voor de pc-keepalive.
 
+### Eyepiece via USB-accessoire (v0.5)
+
+Deze proef geeft de Goggles de USB-hostrol en laat de Fold als USB-accessoire communiceren. De app gebruikt dezelfde encoder en Eyepiece-pakketten als de eerdere wifiproef. De hostbridge geeft die pakketten over USB door aan een Eyepiece-ontvanger op het lokale adres `127.0.0.1:42420`. Dit transport heeft geen wifi of USB-tethering nodig. Android vraagt toestemming voor de USB-toegang en voor schermdeling.
+
+Voor een proef met een Linux-testhost en een aangesloten Android-telefoon:
+
+1. Bouw `goggles-mods/eyepiece_usb_host.c` met `cc -O2 -Wall -Wextra -o eyepiece_usb_host goggles-mods/eyepiece_usb_host.c`. Installeer APK 0.5 op Android.
+2. Start `python android-prototype/tools/eyepiece_loopback.py` op dezelfde Linux-host. Deze proefontvanger telt frames en toont de codecgegevens.
+3. Kies de fysieke USB-poort en de VID:PID van jouw telefoon via Linux USB-inventaris. Start `./eyepiece_usb_host <poort> <vid:pid>` met toegang tot dat USB-apparaat. De bridge meldt zich bij Android aan als **Shramko Goggles Link / Eyepiece USB**.
+4. Open *Goggles WiFi proef*, tik op **Start Eyepiece via USB (proef)** en bevestig de toestemmingen. De host meldt de USB-sessie zodra het eerste Eyepiece-pakket aankomt. De proefontvanger stopt na ongeveer twintig seconden.
+
+De hostbridge kan met NDK r26d en `clang --target=aarch64-linux-android28` voor de Goggles worden gebouwd. Op de Goggles zelf zijn een draaiende Eyepiece-ontvanger en toegang tot de USB-poort vereist. De bridge claimt alleen de eigen accessoiresessie en laat bestaande DJI-accessoiresessies intact. De route is nog niet op de Goggles getest. Het opstarten van de bridge en ontvanger op de Goggles, en samenwerken met de ingebouwde DJI USB-afhandeling, blijven openstaande stappen.
+
 Voor een test zonder Goggles start `python android-prototype/tools/eyepiece_loopback.py` op de pc. Daarna maakt `adb reverse tcp:42420 tcp:42420` poort 42420 op de Fold beschikbaar. Vul in de app bij Eyepiece `127.0.0.1` in en sta Androids schermdeling toe. De proefontvanger controleert de pakketopbouw en leest de H.264 SPS; hij toont geen beeld. De hardwaredecoder van de Goggles vereist onder meer exact 1920 x 1080 pixels, een referentieframe, geen B-frames en vier bits voor `frame_num`. Ook met passende SPS-instellingen moet de videoweergave nog op de echte Goggles worden gecontroleerd.
 
 De proef op de SM-F971B op 2026-12-03 ontving `EP_STREAM 1920x1080@60`, 43 videoframes waarvan twee sleutelbeelden, en een SPS met Baseline-profiel, een referentieframe en vier bits `frame_num`. Dit bevestigt de pakketoverdracht en deze encoderinstellingen op de Fold. De proefontvanger decodeert geen beeld.

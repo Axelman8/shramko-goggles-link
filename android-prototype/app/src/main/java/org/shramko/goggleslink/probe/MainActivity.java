@@ -1,8 +1,11 @@
 package org.shramko.goggleslink.probe;
 
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbAccessory;
 import android.hardware.usb.UsbManager;
@@ -22,6 +25,21 @@ import android.widget.TextView;
 public final class MainActivity extends Activity {
     private static final int WIFI_CAPTURE_REQUEST = 8;
     private static final int EYEPIECE_CAPTURE_REQUEST = 9;
+    private static final int EYEPIECE_USB_CAPTURE_REQUEST = 10;
+    private static final String USB_PERMISSION = "org.shramko.goggleslink.probe.USB_PERMISSION";
+    private final BroadcastReceiver usbPermission = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            UsbManager usb = getSystemService(UsbManager.class);
+            UsbAccessory requested = intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory.class);
+            if (requested != null && requested.equals(EyepieceUsbAccessory.find(usb))
+                    && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    && usb.hasPermission(requested)) {
+                requestUsbCapture();
+            } else {
+                CaptureService.wifiStatus = "Geen toegang tot de Eyepiece USB-bridge";
+            }
+        }
+    };
     private TextView status;
     private TextView wifiStatusView;
     private EditText wifiIp;
@@ -29,13 +47,14 @@ public final class MainActivity extends Activity {
     private final Runnable statusTicker = new Runnable() {
         @Override public void run() {
             if (wifiStatusView == null) return;
-            wifiStatusView.setText("WiFi: " + CaptureService.wifiStatus);
+            wifiStatusView.setText("Verbinding: " + CaptureService.wifiStatus);
             wifiStatusView.postDelayed(this, 1000);
         }
     };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        registerReceiver(usbPermission, new IntentFilter(USB_PERMISSION), Context.RECEIVER_NOT_EXPORTED);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(24, 24, 24, 24);
@@ -95,6 +114,9 @@ public final class MainActivity extends Activity {
             MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             startActivityForResult(manager.createScreenCaptureIntent(), EYEPIECE_CAPTURE_REQUEST);
         });
+        Button eyepieceUsb = new Button(this);
+        eyepieceUsb.setText("START EYEPIECE VIA USB (PROEF)");
+        eyepieceUsb.setOnClickListener(v -> prepareUsbCapture());
         status = new TextView(this);
         status.setTextIsSelectable(true);
         layout.addView(discover);
@@ -104,6 +126,7 @@ public final class MainActivity extends Activity {
         layout.addView(eyepieceExplanation);
         layout.addView(eyepieceIp);
         layout.addView(eyepiece);
+        layout.addView(eyepieceUsb);
         layout.addView(inspect);
         layout.addView(status);
         ScrollView scroll = new ScrollView(this);
@@ -124,6 +147,32 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onDestroy() {
+        unregisterReceiver(usbPermission);
+        super.onDestroy();
+    }
+
+    private void prepareUsbCapture() {
+        UsbManager usb = getSystemService(UsbManager.class);
+        UsbAccessory accessory = EyepieceUsbAccessory.find(usb);
+        if (accessory == null) {
+            CaptureService.wifiStatus = "Eyepiece USB-bridge niet gevonden. Start de bridge aan de hostkant.";
+        } else if (usb.hasPermission(accessory)) {
+            requestUsbCapture();
+        } else {
+            PendingIntent permission = PendingIntent.getBroadcast(this, 0,
+                    new Intent(USB_PERMISSION).setPackage(getPackageName()),
+                    PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
+            usb.requestPermission(accessory, permission);
+        }
+    }
+
+    private void requestUsbCapture() {
+        stopService(new Intent(this, CaptureService.class));
+        MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
+        startActivityForResult(manager.createScreenCaptureIntent(), EYEPIECE_USB_CAPTURE_REQUEST);
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -141,7 +190,7 @@ public final class MainActivity extends Activity {
                 + ", product=" + device.getProductName()
                 + ", toestemming=" + usb.hasPermission(device);
         Log.i("GogglesProbe", message);
-        status.append("\n" + message + "\nNog geen beeldtransport in deze proef-app.");
+        status.append("\n" + message);
     }
 
     private void inspect() {
@@ -149,6 +198,7 @@ public final class MainActivity extends Activity {
                 .append(" (API ").append(android.os.Build.VERSION.SDK_INT).append(")\n\n");
         UsbManager usb = (UsbManager) getSystemService(Context.USB_SERVICE);
         UsbAccessory[] accessories = usb.getAccessoryList();
+        if (EyepieceUsbAccessory.find(usb) != null) report.append("Eyepiece USB-bridge gevonden\n\n");
         boolean foundAccessory = false;
         if (accessories != null) {
             for (UsbAccessory accessory : accessories) {
@@ -195,7 +245,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if ((requestCode != WIFI_CAPTURE_REQUEST && requestCode != EYEPIECE_CAPTURE_REQUEST)
+        if ((requestCode != WIFI_CAPTURE_REQUEST && requestCode != EYEPIECE_CAPTURE_REQUEST
+                && requestCode != EYEPIECE_USB_CAPTURE_REQUEST)
                 || resultCode != RESULT_OK || data == null) return;
         Intent service = new Intent(this, CaptureService.class);
         service.putExtra(CaptureService.RESULT_CODE, resultCode);
@@ -205,7 +256,11 @@ public final class MainActivity extends Activity {
             service.putExtra(CaptureService.WIFI_TARGET_IP, wifiIp.getText().toString().trim());
         } else {
             service.putExtra(CaptureService.EYEPIECE_MODE, true);
-            service.putExtra(CaptureService.EYEPIECE_TARGET_IP, eyepieceIp.getText().toString().trim());
+            if (requestCode == EYEPIECE_USB_CAPTURE_REQUEST) {
+                service.putExtra(CaptureService.EYEPIECE_USB, true);
+            } else {
+                service.putExtra(CaptureService.EYEPIECE_TARGET_IP, eyepieceIp.getText().toString().trim());
+            }
         }
         startForegroundService(service);
         status.append(requestCode == WIFI_CAPTURE_REQUEST

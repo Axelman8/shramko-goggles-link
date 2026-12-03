@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.hardware.usb.UsbManager;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -27,11 +28,13 @@ public final class CaptureService extends Service {
     public static final String WIFI_TARGET_IP = "wifi_target_ip";
     public static final String EYEPIECE_MODE = "eyepiece_mode";
     public static final String EYEPIECE_TARGET_IP = "eyepiece_target_ip";
+    public static final String EYEPIECE_USB = "eyepiece_usb";
     private static final String TAG = "GogglesProbe";
     public static volatile String wifiStatus = "niet gestart";
     private volatile boolean running;
     private boolean wifiMode;
     private boolean eyepieceMode;
+    private boolean eyepieceUsb;
     private String wifiTargetIp;
     private String eyepieceTargetIp;
     private MediaProjection projection;
@@ -41,7 +44,7 @@ public final class CaptureService extends Service {
     private Thread drain;
     private Thread discovery;
     private volatile LiveTsServer liveServer;
-    private volatile EyepieceTcpClient eyepieceClient;
+    private volatile EyepieceClient eyepieceClient;
     private volatile DlnaCast goggles;
     private final MpegTsMuxer muxer = new MpegTsMuxer();
     private byte[] eyepieceCodecConfig = new byte[0];
@@ -55,6 +58,7 @@ public final class CaptureService extends Service {
         }
         wifiMode = intent.getBooleanExtra(WIFI_MODE, false);
         eyepieceMode = intent.getBooleanExtra(EYEPIECE_MODE, false);
+        eyepieceUsb = intent.getBooleanExtra(EYEPIECE_USB, false);
         wifiTargetIp = intent.getStringExtra(WIFI_TARGET_IP);
         eyepieceTargetIp = intent.getStringExtra(EYEPIECE_TARGET_IP);
         NotificationManager notifications = getSystemService(NotificationManager.class);
@@ -147,10 +151,16 @@ public final class CaptureService extends Service {
 
     private void startEyepiece() {
         try {
-            EyepieceTcpClient client = new EyepieceTcpClient(eyepieceTargetIp, 60,
+            EyepieceClient.Link link = eyepieceUsb
+                    ? EyepieceUsbAccessory.open(getSystemService(UsbManager.class))
+                    : EyepieceClient.openTcp(eyepieceTargetIp);
+            EyepieceClient client = new EyepieceClient(link, 60,
                     this::requestKeyframe, this::updateWifiStatus, this::stopSelf);
-            if (!running) { client.close(); return; }
-            eyepieceClient = client;
+            synchronized (this) {
+                if (!running) { client.close(); return; }
+                eyepieceClient = client;
+                client.start();
+            }
         } catch (Exception e) {
             if (!running) return;
             updateWifiStatus("Eyepiece-test mislukt: " + e.getMessage());
@@ -192,7 +202,7 @@ public final class CaptureService extends Service {
                                 boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                                 server.publish(muxer.frame(annexB, info.presentationTimeUs, key));
                             }
-                            EyepieceTcpClient client = eyepieceClient;
+                            EyepieceClient client = eyepieceClient;
                             if (client != null && annexB.length > 0) {
                                 boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                                 client.publish(annexB, eyepieceCodecConfig, info.presentationTimeUs, key);
@@ -247,10 +257,13 @@ public final class CaptureService extends Service {
     }
 
     @Override public void onDestroy() {
-        running = false;
+        EyepieceClient client;
+        synchronized (this) {
+            running = false;
+            client = eyepieceClient;
+        }
         LiveTsServer server = liveServer;
         if (server != null) server.close();
-        EyepieceTcpClient client = eyepieceClient;
         if (client != null) client.close();
         DlnaCast target = goggles;
         if (target != null) new Thread(target::stop, "GogglesWifiStop").start();
