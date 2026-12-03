@@ -7,8 +7,8 @@ android {
         applicationId 'org.shramko.goggleslink.probe'
         minSdk 36
         targetSdk 36
-        versionCode 7
-        versionName '0.7-eyepiece-usb-proef'
+        versionCode 8
+        versionName '0.8-eyepiece-usb-proef'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

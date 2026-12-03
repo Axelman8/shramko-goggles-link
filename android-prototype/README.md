@@ -34,6 +34,8 @@ Bij de rechtstreekse kabelproef op 2026-12-03 opende Android **Goggles WiFi proe
 
 Vanaf APK 0.7 staat de **USB-status** bovenaan op de Fold. **DJI-verbinding herkend** betekent dat de kabel werkt en de bril zich in zijn gewone DJI-modus meldt. **Eyepiece USB-bridge gevonden** betekent dat het USB-accessoire zich als Eyepiece meldt. Bij een gestarte schermdeling toont de sessiemelding apart of de ontvanger antwoordt en hoeveel videoframes hij bevestigt. Voor de zichtcontrole kijk je in de Goggles zelf.
 
+APK 0.8 voegt **Test USB-host** toe. Sluit voor deze meting een USB-muis met OTG aan op de Fold. Kies het testapparaat als er meerdere apparaten zichtbaar zijn en geef de app USB-toestemming. De app opent het geselecteerde apparaat, leest de standaard USB-apparaatbeschrijving en sluit de verbinding. Een geslaagde proef bewijst dat de Fold als host kan werken met dat apparaat. De Android-app kan de rol van de USB-poort niet zelf wijzigen. Gebruik de Goggles niet voor deze meting als de aansluiting eerder een overstroommelding gaf.
+
 Voor een proef met een Linux-testhost en een aangesloten Android-telefoon:
 
 1. Bouw `goggles-mods/eyepiece_usb_host.c` met `cc -O2 -Wall -Wextra -o eyepiece_usb_host goggles-mods/eyepiece_usb_host.c`. Installeer APK 0.5 op Android.
