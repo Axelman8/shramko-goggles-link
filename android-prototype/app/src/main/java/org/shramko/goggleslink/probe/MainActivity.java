@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbAccessory;
 import android.hardware.usb.UsbManager;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -27,7 +28,7 @@ public final class MainActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(24, 24, 24, 24);
         TextView explanation = new TextView(this);
-        explanation.setText("Dit is een meet-app. Er verschijnt nog geen beeld in de goggles. Voor USB-detectie moet de Fold via OTG USB-host zijn.");
+        explanation.setText("Dit is een meet-app. Er verschijnt nog geen beeld in de goggles. Sluit de OTG-adapter aan op de Goggles 3; de app controleert dan de Android-accessoireverbinding.");
         layout.addView(explanation);
         Button inspect = new Button(this);
         inspect.setText("Controleer Goggles en encoder");
@@ -51,12 +52,46 @@ public final class MainActivity extends Activity {
         scroll.addView(layout);
         setContentView(scroll);
         inspect();
+        onUsbIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        inspect();
+        onUsbIntent(intent);
+    }
+
+    private void onUsbIntent(Intent intent) {
+        if (intent == null || !UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) return;
+        UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+        if (device == null || device.getVendorId() != 0x2ca3 || device.getProductId() != 0x0020) return;
+        UsbManager usb = (UsbManager) getSystemService(Context.USB_SERVICE);
+        String message = "DJI USB aangesloten: " + device.getDeviceName()
+                + ", product=" + device.getProductName()
+                + ", toestemming=" + usb.hasPermission(device);
+        Log.i("GogglesProbe", message);
+        status.append("\n" + message + "\nNog geen beeldtransport in deze proef-app.");
     }
 
     private void inspect() {
         StringBuilder report = new StringBuilder("Android ").append(android.os.Build.VERSION.RELEASE)
                 .append(" (API ").append(android.os.Build.VERSION.SDK_INT).append(")\n\n");
         UsbManager usb = (UsbManager) getSystemService(Context.USB_SERVICE);
+        UsbAccessory[] accessories = usb.getAccessoryList();
+        boolean foundAccessory = false;
+        if (accessories != null) {
+            for (UsbAccessory accessory : accessories) {
+                if (!"DJI".equalsIgnoreCase(accessory.getManufacturer())) continue;
+                foundAccessory = true;
+                report.append("DJI Android-accessoire gevonden\n")
+                        .append("Model: ").append(accessory.getModel()).append('\n')
+                        .append("Omschrijving: ").append(accessory.getDescription()).append('\n')
+                        .append("App-toestemming: ").append(usb.hasPermission(accessory) ? "ja" : "nee").append('\n')
+                        .append("De accessoiregegevens bewijzen op zichzelf niet dat dit Goggles 3 zijn.\n\n");
+            }
+        }
+        if (!foundAccessory) report.append("Geen DJI Android-accessoire zichtbaar. Controleer de OTG-adapter aan de goggles.\n\n");
         boolean found = false;
         for (UsbDevice device : usb.getDeviceList().values()) {
             if (device.getVendorId() != 0x2ca3 || device.getProductId() != 0x0020) continue;
@@ -72,7 +107,7 @@ public final class MainActivity extends Activity {
                         .append(iface.getEndpointCount()).append('\n');
             }
         }
-        if (!found) report.append("Geen DJI USB 2ca3:0020 zichtbaar. Controleer OTG en kabel.\n");
+        if (!found) report.append("Geen DJI USB-hostapparaat zichtbaar (normaal wanneer de OTG-adapter aan de goggles zit).\n");
         report.append("\nH.264-encoders:\n");
         for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (!codec.isEncoder()) continue;
