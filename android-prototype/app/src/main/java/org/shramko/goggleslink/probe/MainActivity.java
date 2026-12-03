@@ -156,7 +156,9 @@ public final class MainActivity extends Activity {
         UsbManager usb = getSystemService(UsbManager.class);
         UsbAccessory accessory = EyepieceUsbAccessory.find(usb);
         if (accessory == null) {
-            CaptureService.wifiStatus = "Eyepiece USB-bridge niet gevonden. Start de bridge aan de hostkant.";
+            CaptureService.wifiStatus = hasDjiAccessory(usb)
+                    ? "DJI USB-aansluiting herkend. Voor beeld via USB moet Eyepiece op de bril draaien."
+                    : "Eyepiece USB-bridge niet gevonden. Start de bridge aan de hostkant.";
         } else if (usb.hasPermission(accessory)) {
             requestUsbCapture();
         } else {
@@ -182,15 +184,37 @@ public final class MainActivity extends Activity {
     }
 
     private void onUsbIntent(Intent intent) {
-        if (intent == null || !UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) return;
+        if (intent == null) return;
+        UsbManager usb = getSystemService(UsbManager.class);
+        if (UsbManager.ACTION_USB_ACCESSORY_ATTACHED.equals(intent.getAction())) {
+            if (hasDjiAccessory(usb)) {
+                Log.i("GogglesProbe", "Android heeft de DJI USB-aansluiting in Goggles WiFi proef geopend");
+            }
+            return;
+        }
+        if (!UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) return;
         UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
         if (device == null || device.getVendorId() != 0x2ca3 || device.getProductId() != 0x0020) return;
-        UsbManager usb = (UsbManager) getSystemService(Context.USB_SERVICE);
         String message = "DJI USB aangesloten: " + device.getDeviceName()
                 + ", product=" + device.getProductName()
                 + ", toestemming=" + usb.hasPermission(device);
         Log.i("GogglesProbe", message);
         status.append("\n" + message);
+    }
+
+    private static boolean isDjiAccessory(UsbAccessory accessory) {
+        return "DJI".equals(accessory.getManufacturer())
+                && "com.dji.logiclink".equals(accessory.getModel());
+    }
+
+    private static boolean hasDjiAccessory(UsbManager usb) {
+        UsbAccessory[] accessories = usb.getAccessoryList();
+        if (accessories != null) {
+            for (UsbAccessory accessory : accessories) {
+                if (isDjiAccessory(accessory)) return true;
+            }
+        }
+        return false;
     }
 
     private void inspect() {
@@ -207,8 +231,12 @@ public final class MainActivity extends Activity {
                 report.append("DJI Android-accessoire gevonden\n")
                         .append("Model: ").append(accessory.getModel()).append('\n')
                         .append("Omschrijving: ").append(accessory.getDescription()).append('\n')
-                        .append("App-toestemming: ").append(usb.hasPermission(accessory) ? "ja" : "nee").append('\n')
-                        .append("De accessoiregegevens bewijzen op zichzelf niet dat dit Goggles 3 zijn.\n\n");
+                        .append("App-toestemming: ").append(usb.hasPermission(accessory) ? "ja" : "nee").append('\n');
+                if (isDjiAccessory(accessory)) {
+                    report.append("Android kan deze aansluiting openen met Goggles WiFi proef.\n")
+                            .append("Voor beeld via USB moet Eyepiece op de bril draaien.\n");
+                }
+                report.append('\n');
             }
         }
         if (!foundAccessory) report.append("Geen DJI Android-accessoire zichtbaar. Controleer de OTG-adapter aan de goggles.\n\n");

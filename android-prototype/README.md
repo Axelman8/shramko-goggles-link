@@ -28,6 +28,8 @@ Vanaf APK `0.4-eyepiece-ping` stuurt de Fold iedere drie seconden een Eyepiece-`
 
 Deze proef geeft de Goggles de USB-hostrol en laat de Fold als USB-accessoire communiceren. De app gebruikt dezelfde encoder en Eyepiece-pakketten als de eerdere wifiproef. De hostbridge geeft die pakketten over USB door aan een Eyepiece-ontvanger op het lokale adres `127.0.0.1:42420`. Dit transport heeft geen wifi of USB-tethering nodig. Android vraagt toestemming voor de USB-toegang en voor schermdeling.
 
+Vanaf APK 0.6 kan Android **Goggles WiFi proef** ook kiezen bij de standaard DJI USB-aansluiting `DJI / com.dji.logiclink`. Dat verandert welke app Android bij het aansluiten opent. Voor Eyepiece-video vereist de app de afzonderlijke **Shramko Goggles Link / Eyepiece USB**-verbinding van de bridge. De standaard DJI-aansluiting wordt alleen herkend.
+
 Voor een proef met een Linux-testhost en een aangesloten Android-telefoon:
 
 1. Bouw `goggles-mods/eyepiece_usb_host.c` met `cc -O2 -Wall -Wextra -o eyepiece_usb_host goggles-mods/eyepiece_usb_host.c`. Installeer APK 0.5 op Android.
