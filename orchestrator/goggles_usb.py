@@ -325,6 +325,8 @@ class WinUsbLink:
         n = C.c_uint32(0)
         if not self.w.WinUsb_WritePipe(self.wh, self.ep_out, bytes(data), len(data), C.byref(n), None):
             raise UsbGone('write failed: Windows error %d' % C.get_last_error())
+        if n.value != len(data):
+            raise UsbGone('short USB write: %d of %d bytes' % (n.value, len(data)))
 
     def read(self, length=65536, timeout_ms=HS_MS):
         self._timeout(self.ep_in, timeout_ms)
