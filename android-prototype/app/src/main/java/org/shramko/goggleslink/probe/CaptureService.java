@@ -148,7 +148,7 @@ public final class CaptureService extends Service {
     private void startEyepiece() {
         try {
             EyepieceTcpClient client = new EyepieceTcpClient(eyepieceTargetIp, 60,
-                    this::requestKeyframe, this::updateWifiStatus);
+                    this::requestKeyframe, this::updateWifiStatus, this::stopSelf);
             if (!running) { client.close(); return; }
             eyepieceClient = client;
         } catch (Exception e) {

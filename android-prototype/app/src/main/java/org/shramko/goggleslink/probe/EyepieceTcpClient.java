@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** Sender for a bridge already running on the Goggles; it does not enable service mode. */
@@ -18,15 +19,16 @@ final class EyepieceTcpClient implements AutoCloseable {
     private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(8);
     private final Socket socket;
     private final Runnable requestKeyframe;
+    private final Runnable onDisconnect;
     private final Consumer<String> status;
     private final Thread writer;
     private final Thread reader;
-    private volatile boolean running = true;
+    private final AtomicBoolean running = new AtomicBoolean(true);
     private volatile boolean verified;
     private boolean needKeyframe = true;
 
     EyepieceTcpClient(String target, int fps, Runnable requestKeyframe,
-                      Consumer<String> status) throws Exception {
+                      Consumer<String> status, Runnable onDisconnect) throws Exception {
         if (target == null || !target.matches("(?:\\d{1,3}\\.){3}\\d{1,3}"))
             throw new IllegalArgumentException("Vul het lokale IPv4-adres van de Goggles in");
         InetAddress address = InetAddress.getByName(target);
@@ -35,11 +37,12 @@ final class EyepieceTcpClient implements AutoCloseable {
             throw new IllegalArgumentException("Het Goggles-adres moet op het lokale netwerk liggen");
         this.requestKeyframe = requestKeyframe;
         this.status = status;
+        this.onDisconnect = onDisconnect;
         socket = new Socket();
         try {
             socket.connect(new InetSocketAddress(address, EyepieceProtocol.PORT), 3000);
             socket.setTcpNoDelay(true);
-            socket.setSoTimeout(10000);
+            socket.setKeepAlive(true);
             socket.getOutputStream().write(EyepieceProtocol.stream(1920, 1080, fps));
         } catch (Exception e) {
             try { socket.close(); } catch (Exception ignored) {}
@@ -53,7 +56,7 @@ final class EyepieceTcpClient implements AutoCloseable {
     }
 
     synchronized void publish(byte[] accessUnit, byte[] codecConfig, long ptsUs, boolean key) {
-        if (!running || !verified || (needKeyframe && !key)) return;
+        if (!running.get() || !verified || (needKeyframe && !key)) return;
         byte[] packet = EyepieceProtocol.video(accessUnit, codecConfig, ptsUs, key);
         if (!queue.offer(packet)) {
             queue.clear();
@@ -69,20 +72,20 @@ final class EyepieceTcpClient implements AutoCloseable {
     private void writeLoop() {
         try {
             OutputStream output = socket.getOutputStream();
-            while (running) {
+            while (running.get()) {
                 byte[] packet = queue.poll(1, TimeUnit.SECONDS);
                 if (packet != null) output.write(packet);
             }
         } catch (Exception e) {
-            if (running) status.accept("Eyepiece verzenden gestopt: " + e.getMessage());
-        } finally { close(); }
+            if (running.get()) status.accept("Eyepiece verzenden gestopt: " + e.getMessage());
+        } finally { shutdown(true); }
     }
 
     private void readLoop() {
         long shown = 0;
         long lastReport = System.currentTimeMillis();
         try {
-            while (running) {
+            while (running.get()) {
                 EyepieceProtocol.Message message = EyepieceProtocol.read(socket.getInputStream());
                 if (message.type == EyepieceProtocol.INFO && message.body.length >= 12) {
                     ByteBuffer info = ByteBuffer.wrap(message.body).order(ByteOrder.LITTLE_ENDIAN);
@@ -109,15 +112,18 @@ final class EyepieceTcpClient implements AutoCloseable {
                 }
             }
         } catch (Exception e) {
-            if (running) status.accept("Eyepiece-ontvanger gestopt: " + e.getMessage());
-        } finally { close(); }
+            if (running.get()) status.accept("Eyepiece-ontvanger gestopt: " + e.getMessage());
+        } finally { shutdown(true); }
     }
 
-    @Override public void close() {
-        running = false;
+    @Override public void close() { shutdown(false); }
+
+    private void shutdown(boolean unexpected) {
+        if (!running.getAndSet(false)) return;
         queue.clear();
         try { socket.close(); } catch (Exception ignored) {}
         writer.interrupt();
         reader.interrupt();
+        if (unexpected) onDisconnect.run();
     }
 }
