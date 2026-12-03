@@ -14,32 +14,48 @@ import android.media.MediaFormat;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.IBinder;
+import android.os.Bundle;
 import android.util.Log;
 import android.view.Surface;
 import java.nio.ByteBuffer;
+import java.io.ByteArrayOutputStream;
 
 public final class CaptureService extends Service {
     public static final String RESULT_CODE = "result_code";
     public static final String RESULT_DATA = "result_data";
+    public static final String WIFI_MODE = "wifi_mode";
+    public static final String WIFI_TARGET_IP = "wifi_target_ip";
     private static final String TAG = "GogglesProbe";
+    public static volatile String wifiStatus = "niet gestart";
     private volatile boolean running;
+    private boolean wifiMode;
+    private String wifiTargetIp;
     private MediaProjection projection;
     private MediaCodec encoder;
     private VirtualDisplay display;
     private Surface input;
     private Thread drain;
+    private Thread discovery;
+    private volatile LiveTsServer liveServer;
+    private volatile DlnaCast goggles;
+    private final MpegTsMuxer muxer = new MpegTsMuxer();
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (running) {
+            updateWifiStatus("Stop eerst de lopende schermtest");
+            return START_NOT_STICKY;
+        }
+        wifiMode = intent.getBooleanExtra(WIFI_MODE, false);
+        wifiTargetIp = intent.getStringExtra(WIFI_TARGET_IP);
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("capture", "Schermcodering", NotificationManager.IMPORTANCE_LOW));
         Notification notice = new Notification.Builder(this, "capture")
                 .setContentTitle("Goggles Link proef")
-                .setContentText("Scherm wordt als H.264 gecodeerd")
+                .setContentText(wifiMode ? "Zoekt Goggles 3 via wifi" : "Scherm wordt als H.264 gecodeerd")
                 .setSmallIcon(android.R.drawable.ic_menu_camera).build();
         startForeground(1, notice);
-        if (running) return START_NOT_STICKY;
         try {
             Intent data = intent.getParcelableExtra(RESULT_DATA, Intent.class);
             MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -50,7 +66,7 @@ public final class CaptureService extends Service {
             MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000);
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, wifiMode ? 30 : 60);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3);
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -62,12 +78,56 @@ public final class CaptureService extends Service {
             running = true;
             drain = new Thread(this::drainEncoder, "H264-drain");
             drain.start();
-            Log.i(TAG, "Schermcodering gestart: 1920x1080, doel 60 fps");
+            if (wifiMode) {
+                updateWifiStatus("Zoekt Goggles 3 op wifi");
+                discovery = new Thread(this::startWireless, "GogglesWifiDiscovery");
+                discovery.start();
+            }
+            Log.i(TAG, "Schermcodering gestart: 1920x1080, doel " + (wifiMode ? 30 : 60) + " fps");
         } catch (Exception e) {
             Log.e(TAG, "Schermcodering mislukt", e);
             stopSelf();
         }
         return START_NOT_STICKY;
+    }
+
+    private void updateWifiStatus(String value) {
+        wifiStatus = value;
+        Log.i(TAG, "WiFi: " + value);
+        Notification notice = new Notification.Builder(this, "capture")
+                .setContentTitle("Goggles Link proef")
+                .setContentText(value)
+                .setSmallIcon(android.R.drawable.ic_menu_camera).build();
+        getSystemService(NotificationManager.class).notify(1, notice);
+    }
+
+    private void startWireless() {
+        try {
+            DlnaCast target = DlnaCast.discover(this, wifiTargetIp);
+            if (!running) return;
+            goggles = target;
+            updateWifiStatus(target.name + " gevonden; start videostream");
+            LiveTsServer server = new LiveTsServer(target.address, this::requestKeyframe);
+            if (!running) { server.close(); return; }
+            liveServer = server;
+            target.start(server.mediaUrl);
+            if (running) updateWifiStatus(server.isReading()
+                    ? "Goggles halen video op; controleer beeld in bril"
+                    : "Wacht op videovraag van Goggles");
+        } catch (Exception e) {
+            if (!running) return;
+            updateWifiStatus("WiFi-test mislukt: " + e.getMessage());
+            Log.e(TAG, "Draadloos streamen mislukt", e);
+            stopSelf();
+        }
+    }
+
+    private void requestKeyframe() {
+        try {
+            Bundle params = new Bundle();
+            params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            encoder.setParameters(params);
+        } catch (Exception e) { Log.w(TAG, "Sleutelbeeld aanvragen mislukt: " + e.getMessage()); }
     }
 
     private void drainEncoder() {
@@ -78,9 +138,37 @@ public final class CaptureService extends Service {
                 int index = encoder.dequeueOutputBuffer(info, 200_000);
                 if (index >= 0) {
                     ByteBuffer buffer = encoder.getOutputBuffer(index);
-                    if (buffer != null) bytes += info.size;
-                    if (info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) frames++;
+                    if (buffer != null && info.size > 0) {
+                        buffer.position(info.offset);
+                        buffer.limit(info.offset + info.size);
+                        byte[] data = new byte[info.size];
+                        buffer.get(data);
+                        bytes += data.length;
+                        byte[] annexB = annexB(data);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                            muxer.setCodecConfig(annexB);
+                        } else {
+                            frames++;
+                            LiveTsServer server = liveServer;
+                            if (server != null && annexB.length > 0) {
+                                boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                                server.publish(muxer.frame(annexB, info.presentationTimeUs, key));
+                            }
+                        }
+                    }
                     encoder.releaseOutputBuffer(index, false);
+                } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && wifiMode) {
+                    MediaFormat output = encoder.getOutputFormat();
+                    ByteArrayOutputStream config = new ByteArrayOutputStream();
+                    for (String name : new String[] {"csd-0", "csd-1"}) {
+                        if (!output.containsKey(name)) continue;
+                        ByteBuffer csd = output.getByteBuffer(name);
+                        if (csd == null) continue;
+                        byte[] value = new byte[csd.remaining()];
+                        csd.get(value);
+                        config.writeBytes(annexB(value));
+                    }
+                    muxer.setCodecConfig(config.toByteArray());
                 }
                 long now = System.currentTimeMillis();
                 if (now - started >= 5000) {
@@ -94,8 +182,30 @@ public final class CaptureService extends Service {
         }
     }
 
+    private static byte[] annexB(byte[] data) {
+        if (data.length >= 4 && data[0] == 0 && data[1] == 0
+                && (data[2] == 1 || (data[2] == 0 && data[3] == 1))) return data;
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + 16);
+        int pos = 0;
+        while (pos + 4 <= data.length) {
+            int length = ((data[pos] & 255) << 24) | ((data[pos + 1] & 255) << 16)
+                    | ((data[pos + 2] & 255) << 8) | (data[pos + 3] & 255);
+            pos += 4;
+            if (length <= 0 || length > data.length - pos) return new byte[0];
+            out.writeBytes(new byte[] {0, 0, 0, 1});
+            out.write(data, pos, length);
+            pos += length;
+        }
+        return pos == data.length ? out.toByteArray() : new byte[0];
+    }
+
     @Override public void onDestroy() {
         running = false;
+        LiveTsServer server = liveServer;
+        if (server != null) server.close();
+        DlnaCast target = goggles;
+        if (target != null) new Thread(target::stop, "GogglesWifiStop").start();
+        if (discovery != null) discovery.interrupt();
         if (drain != null) { drain.interrupt(); try { drain.join(1000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); } }
         if (display != null) display.release();
         if (projection != null) projection.stop();

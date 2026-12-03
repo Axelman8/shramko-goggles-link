@@ -14,13 +14,23 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 public final class MainActivity extends Activity {
-    private static final int CAPTURE_REQUEST = 7;
+    private static final int WIFI_CAPTURE_REQUEST = 8;
     private TextView status;
+    private TextView wifiStatusView;
+    private EditText wifiIp;
+    private final Runnable statusTicker = new Runnable() {
+        @Override public void run() {
+            if (wifiStatusView == null) return;
+            wifiStatusView.setText("WiFi: " + CaptureService.wifiStatus);
+            wifiStatusView.postDelayed(this, 1000);
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -28,25 +38,53 @@ public final class MainActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(24, 24, 24, 24);
         TextView explanation = new TextView(this);
-        explanation.setText("Dit is een meet-app. Er verschijnt nog geen beeld in de goggles. Sluit de OTG-adapter aan op de Goggles 3; de app controleert dan de Android-accessoireverbinding.");
+        explanation.setText("Voor beeld zonder kabel: zet de Goggles op Meer > Wireless Streaming en verbind ze met dezelfde wifi als de Fold.");
         layout.addView(explanation);
-        Button inspect = new Button(this);
-        inspect.setText("Controleer Goggles en encoder");
-        inspect.setOnClickListener(v -> inspect());
-        Button start = new Button(this);
-        start.setText("Test schermcodering (geen beeld in goggles)");
-        start.setOnClickListener(v -> {
-            MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-            startActivityForResult(manager.createScreenCaptureIntent(), CAPTURE_REQUEST);
+        wifiStatusView = new TextView(this);
+        layout.addView(wifiStatusView);
+        Button discover = new Button(this);
+        discover.setText("ZOEK GOGGLES OP WIFI");
+        discover.setOnClickListener(v -> {
+            CaptureService.wifiStatus = "zoekt Goggles 3...";
+            new Thread(() -> {
+                try {
+                    DlnaCast target = DlnaCast.discover(this, "");
+                    runOnUiThread(() -> {
+                        wifiIp.setText(target.descriptionUrl.toString());
+                        CaptureService.wifiStatus = target.name + " gevonden; tik op START";
+                    });
+                } catch (Exception e) {
+                    CaptureService.wifiStatus = "zoeken mislukt: " + e.getMessage();
+                    Log.w("GogglesProbe", "WiFi-zoekactie mislukt", e);
+                }
+            }, "GogglesWifiProbe").start();
         });
+        Button inspect = new Button(this);
+        inspect.setText("Controleer verbinding en status");
+        inspect.setOnClickListener(v -> inspect());
+        Button wifi = new Button(this);
+        wifi.setText("START DRAADLOOS SCHERM IN GOGGLES");
+        wifi.setOnClickListener(v -> {
+            stopService(new Intent(this, CaptureService.class));
+            getPreferences(MODE_PRIVATE).edit().putString("goggles_ip", wifiIp.getText().toString().trim()).apply();
+            MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            startActivityForResult(manager.createScreenCaptureIntent(), WIFI_CAPTURE_REQUEST);
+        });
+        wifiIp = new EditText(this);
+        wifiIp.setSingleLine(true);
+        wifiIp.setHint("Goggles-adres of ontvang-URL (optioneel)");
+        wifiIp.setText(getPreferences(MODE_PRIVATE).getString("goggles_ip", ""));
+        if (getIntent().hasExtra("wifi_ip")) wifiIp.setText(getIntent().getStringExtra("wifi_ip"));
         Button stop = new Button(this);
-        stop.setText("Stop coderingstest");
+        stop.setText("STOP DRAADLOOS SCHERM");
         stop.setOnClickListener(v -> stopService(new Intent(this, CaptureService.class)));
         status = new TextView(this);
         status.setTextIsSelectable(true);
-        layout.addView(inspect);
-        layout.addView(start);
+        layout.addView(discover);
+        layout.addView(wifiIp);
+        layout.addView(wifi);
         layout.addView(stop);
+        layout.addView(inspect);
         layout.addView(status);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(layout);
@@ -55,9 +93,21 @@ public final class MainActivity extends Activity {
         onUsbIntent(getIntent());
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        wifiStatusView.removeCallbacks(statusTicker);
+        wifiStatusView.post(statusTicker);
+    }
+
+    @Override protected void onPause() {
+        wifiStatusView.removeCallbacks(statusTicker);
+        super.onPause();
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (wifiIp != null && intent.hasExtra("wifi_ip")) wifiIp.setText(intent.getStringExtra("wifi_ip"));
         inspect();
         onUsbIntent(intent);
     }
@@ -118,18 +168,20 @@ public final class MainActivity extends Activity {
                         .append(video.areSizeAndRateSupported(1920, 1080, 60)).append('\n');
             }
         }
-        report.append("\nDit is een meet-app; er wordt nog geen beeld naar de goggles gestuurd.");
+        report.append("\nWiFi-test: ").append(CaptureService.wifiStatus);
         status.setText(report.toString());
         Log.i("GogglesProbe", report.toString());
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != CAPTURE_REQUEST || resultCode != RESULT_OK || data == null) return;
+        if (requestCode != WIFI_CAPTURE_REQUEST || resultCode != RESULT_OK || data == null) return;
         Intent service = new Intent(this, CaptureService.class);
         service.putExtra(CaptureService.RESULT_CODE, resultCode);
         service.putExtra(CaptureService.RESULT_DATA, data);
+        service.putExtra(CaptureService.WIFI_MODE, true);
+        service.putExtra(CaptureService.WIFI_TARGET_IP, wifiIp.getText().toString().trim());
         startForegroundService(service);
-        status.append("\nSchermcodering gestart; zie de melding en logcat (GogglesProbe).");
+        status.append("\nWiFi-schermtest gestart; controleer het beeld in de bril.");
     }
 }
