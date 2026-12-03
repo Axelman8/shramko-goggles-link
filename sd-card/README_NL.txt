@@ -4,6 +4,8 @@ Goggles 3 Eyepiece - SD-voorbereidingspakket
 Dit pakket bewaart de geteste Android-APK en de uit broncode gebouwde
 Goggles-ontvanger op een microSD-kaart. Het is geen firmware-update en het
 start niet automatisch wanneer je de kaart in de Goggles 3 steekt.
+Op de geteste Goggles 3 is de kaart als exFAT met `noexec` aangekoppeld;
+programma's kunnen dus niet direct vanaf de kaart worden uitgevoerd.
 
 Wat nu werkt:
 - De Fold stuurt via wifi Eyepiece-video naar een al gestarte ontvanger.
