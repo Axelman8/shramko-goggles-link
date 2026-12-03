@@ -69,6 +69,12 @@ public final class CaptureService extends Service {
             format.setInteger(MediaFormat.KEY_FRAME_RATE, wifiMode ? 30 : 60);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3);
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            if (wifiMode) {
+                // Screen capture may submit nothing while the display is unchanged.
+                // Keep the receiver fed with a fresh timestamp after an idle spell.
+                format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+                format.setInteger(MediaFormat.KEY_LATENCY, 0);
+            }
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             input = encoder.createInputSurface();
@@ -159,6 +165,7 @@ public final class CaptureService extends Service {
                     encoder.releaseOutputBuffer(index, false);
                 } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && wifiMode) {
                     MediaFormat output = encoder.getOutputFormat();
+                    Log.i(TAG, "Encoderuitvoer: " + output);
                     ByteArrayOutputStream config = new ByteArrayOutputStream();
                     for (String name : new String[] {"csd-0", "csd-1"}) {
                         if (!output.containsKey(name)) continue;
