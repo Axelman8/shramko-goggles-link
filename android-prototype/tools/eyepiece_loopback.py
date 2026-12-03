@@ -118,12 +118,14 @@ def run(seconds=20):
         print(f"Protocol receiver ready on 127.0.0.1:{PORT}", flush=True)
         connection, _ = listener.accept()
         with connection:
-            connection.settimeout(seconds + 5)
+            # The USB relay connects before the user grants screen sharing.
+            connection.settimeout(100)
             kind, _, body = message(connection)
             if kind != 4 or len(body) != STREAM.size:
                 raise ValueError("first message is not EP_STREAM")
             width, height, codec, fps, _ = STREAM.unpack(body)
             print(f"EP_STREAM {width}x{height}@{fps} codec={codec}", flush=True)
+            connection.settimeout(seconds + 5)
             send(connection, 0x85, INFO.pack(1, 1920, 1080, 0, 0, 0))
             start = time.monotonic()
             while time.monotonic() - start < seconds:
