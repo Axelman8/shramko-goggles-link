@@ -26,17 +26,20 @@ public final class MainActivity extends Activity {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(24, 24, 24, 24);
+        TextView explanation = new TextView(this);
+        explanation.setText("Dit is een meet-app. Er verschijnt nog geen beeld in de goggles. Voor USB-detectie moet de Fold via OTG USB-host zijn.");
+        layout.addView(explanation);
         Button inspect = new Button(this);
         inspect.setText("Controleer Goggles en encoder");
         inspect.setOnClickListener(v -> inspect());
         Button start = new Button(this);
-        start.setText("Start schermcodering");
+        start.setText("Test schermcodering (geen beeld in goggles)");
         start.setOnClickListener(v -> {
             MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             startActivityForResult(manager.createScreenCaptureIntent(), CAPTURE_REQUEST);
         });
         Button stop = new Button(this);
-        stop.setText("Stop schermcodering");
+        stop.setText("Stop coderingstest");
         stop.setOnClickListener(v -> stopService(new Intent(this, CaptureService.class)));
         status = new TextView(this);
         status.setTextIsSelectable(true);
