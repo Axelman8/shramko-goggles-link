@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.input.InputManager;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbAccessory;
 import android.hardware.usb.UsbDeviceConnection;
@@ -17,14 +18,16 @@ import android.media.MediaFormat;
 import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.InputDevice;
 import android.view.View;
-import android.widget.Button;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import java.util.Comparator;
 import java.util.Locale;
+import org.shramko.goggleslink.probe.ProbeDashboard.Page;
 
 public final class MainActivity extends Activity {
     private static final int WIFI_CAPTURE_REQUEST = 8;
@@ -62,15 +65,16 @@ public final class MainActivity extends Activity {
     private TextView usbStatusView;
     private TextView hostResultView;
     private UsbDevice pendingHostDevice;
-    private TextView wifiStatusView;
+    private ProbeDashboard dashboard;
+    private Page selectedPage = Page.HOME;
+    private final OnBackInvokedCallback backToOverview = () -> openPage(Page.HOME);
     private EditText wifiIp;
     private EditText eyepieceIp;
     private final Runnable statusTicker = new Runnable() {
         @Override public void run() {
-            if (wifiStatusView == null) return;
             showUsbStatus();
-            wifiStatusView.setText("Laatste sessiemelding: " + CaptureService.wifiStatus);
-            wifiStatusView.postDelayed(this, 1000);
+            showSessionStatus();
+            dashboard.root.postDelayed(this, 1000);
         }
     };
 
@@ -79,118 +83,129 @@ public final class MainActivity extends Activity {
         IntentFilter permissions = new IntentFilter(USB_PERMISSION);
         permissions.addAction(USB_HOST_PERMISSION);
         registerReceiver(usbPermission, permissions, Context.RECEIVER_NOT_EXPORTED);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(24, 24, 24, 24);
-        usbStatusView = new TextView(this);
-        usbStatusView.setTextSize(17);
+        dashboard = new ProbeDashboard(this, this::openPage, this::stopCapture);
+        usbStatusView = dashboard.addText(Page.USB, "");
         usbStatusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        layout.addView(usbStatusView);
-        Button hostProbe = new Button(this);
-        hostProbe.setText("TEST USB-HOST");
-        hostProbe.setOnClickListener(v -> chooseHostDevice());
-        layout.addView(hostProbe);
-        hostResultView = new TextView(this);
+        dashboard.addAction(Page.USB, "Start Eyepiece via USB (proef)", true, this::prepareUsbCapture);
+        dashboard.addAction(Page.USB, "Test USB-host", false, this::chooseHostDevice);
+        hostResultView = dashboard.addText(Page.USB, "");
         hostResultView.setVisibility(View.GONE);
         hostResultView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        layout.addView(hostResultView);
-        Button eyepieceUsb = new Button(this);
-        eyepieceUsb.setText("START EYEPIECE VIA USB (PROEF)");
-        eyepieceUsb.setOnClickListener(v -> prepareUsbCapture());
-        layout.addView(eyepieceUsb);
-        wifiStatusView = new TextView(this);
-        layout.addView(wifiStatusView);
-        Button stop = new Button(this);
-        stop.setText("STOP SCHERMDELING");
-        stop.setOnClickListener(v -> {
-            if (stopService(new Intent(this, CaptureService.class))) {
-                CaptureService.wifiStatus = "Schermdeling gestopt";
-            }
-        });
-        layout.addView(stop);
-        TextView explanation = new TextView(this);
-        explanation.setText("Voor beeld zonder kabel: zet de Goggles op Meer > Wireless Streaming en verbind ze met dezelfde wifi of de hotspot van de Fold. Deze draadloze weergave heeft enkele seconden vertraging en is niet geschikt voor een vliegsimulator.");
-        layout.addView(explanation);
-        Button discover = new Button(this);
-        discover.setText("ZOEK GOGGLES OP WIFI");
-        discover.setOnClickListener(v -> {
-            CaptureService.wifiStatus = "zoekt Goggles 3...";
-            new Thread(() -> {
-                try {
-                    DlnaCast target = DlnaCast.discover(this, "");
-                    runOnUiThread(() -> {
-                        wifiIp.setText(target.descriptionUrl.toString());
-                        CaptureService.wifiStatus = target.name + " gevonden; tik op START";
-                    });
-                } catch (Exception e) {
-                    CaptureService.wifiStatus = "zoeken mislukt: " + e.getMessage();
-                    Log.w("GogglesProbe", "WiFi-zoekactie mislukt", e);
-                }
-            }, "GogglesWifiProbe").start();
-        });
-        Button inspect = new Button(this);
-        inspect.setText("Controleer verbinding en status");
-        inspect.setOnClickListener(v -> inspect());
-        Button wifi = new Button(this);
-        wifi.setText("START DRAADLOOS SCHERM IN GOGGLES");
-        wifi.setOnClickListener(v -> {
-            stopService(new Intent(this, CaptureService.class));
-            getPreferences(MODE_PRIVATE).edit().putString("goggles_ip", wifiIp.getText().toString().trim()).apply();
-            MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-            startActivityForResult(manager.createScreenCaptureIntent(), WIFI_CAPTURE_REQUEST);
-        });
-        wifiIp = new EditText(this);
-        wifiIp.setSingleLine(true);
-        wifiIp.setHint("Goggles-adres of ontvang-URL (optioneel)");
+
+        dashboard.addText(Page.WIRELESS, "Open Meer › Wireless Streaming in de Goggles. Verbind de bril met dezelfde wifi of de hotspot van de Fold. Houd rekening met enkele seconden vertraging.");
+        dashboard.addAction(Page.WIRELESS, "Zoek Goggles op wifi", false, this::discoverGoggles);
+        wifiIp = dashboard.addAddress(Page.WIRELESS, "Goggles-adres (optioneel)", "IP-adres of ontvang-URL");
         wifiIp.setText(getPreferences(MODE_PRIVATE).getString("goggles_ip", ""));
         if (getIntent().hasExtra("wifi_ip")) wifiIp.setText(getIntent().getStringExtra("wifi_ip"));
-        TextView eyepieceExplanation = new TextView(this);
-        eyepieceExplanation.setText("Eyepiece-proef: de ontvanger moet al op de Goggles draaien en op het netwerk luisteren. "
-                + "Deze knop start geen servicemodus op de bril. Gebruik alleen het lokale IP-adres van de Goggles.");
-        eyepieceIp = new EditText(this);
-        eyepieceIp.setSingleLine(true);
-        eyepieceIp.setHint("Goggles-IP voor Eyepiece (experimenteel)");
+        dashboard.addAction(Page.WIRELESS, "Start draadloos scherm", true,
+                () -> requestNetworkCapture(wifiIp, "goggles_ip", WIFI_CAPTURE_REQUEST));
+
+        dashboard.addText(Page.NETWORK, "Start eerst de Eyepiece-ontvanger op de Goggles en gebruik daarna het lokale IP-adres.");
+        eyepieceIp = dashboard.addAddress(Page.NETWORK, "Eyepiece-adres", "Lokaal IP-adres");
         eyepieceIp.setText(getPreferences(MODE_PRIVATE).getString("eyepiece_ip", ""));
-        Button eyepiece = new Button(this);
-        eyepiece.setText("START EYEPIECE VIA NETWERK");
-        eyepiece.setOnClickListener(v -> {
-            stopService(new Intent(this, CaptureService.class));
-            getPreferences(MODE_PRIVATE).edit().putString("eyepiece_ip", eyepieceIp.getText().toString().trim()).apply();
-            MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-            startActivityForResult(manager.createScreenCaptureIntent(), EYEPIECE_CAPTURE_REQUEST);
-        });
-        status = new TextView(this);
+        dashboard.addAction(Page.NETWORK, "Start Eyepiece via netwerk", true,
+                () -> requestNetworkCapture(eyepieceIp, "eyepiece_ip", EYEPIECE_CAPTURE_REQUEST));
+
+        dashboard.addAction(Page.DIAGNOSIS, "Controleer verbinding en status", false, this::inspect);
+        status = dashboard.addText(Page.DIAGNOSIS, "");
         status.setTextIsSelectable(true);
-        layout.addView(discover);
-        layout.addView(wifiIp);
-        layout.addView(wifi);
-        layout.addView(eyepieceExplanation);
-        layout.addView(eyepieceIp);
-        layout.addView(eyepiece);
-        layout.addView(inspect);
-        layout.addView(status);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(layout);
-        setContentView(scroll);
+        setContentView(dashboard.root);
         showUsbStatus();
+        showSessionStatus();
         inspect();
-        onUsbIntent(getIntent());
+        Page initialPage = getIntent().hasExtra("wifi_ip") ? Page.WIRELESS : Page.HOME;
+        if (state != null) {
+            initialPage = Page.valueOf(state.getString("page", Page.HOME.name()));
+            wifiIp.setText(state.getString("wifiAddress", wifiIp.getText().toString()));
+            eyepieceIp.setText(state.getString("eyepieceAddress", eyepieceIp.getText().toString()));
+            pendingHostDevice = state.getParcelable("pendingHostDevice", UsbDevice.class);
+            String hostResult = state.getString("hostResult");
+            if (hostResult != null) showHostResult(hostResult);
+        }
+        openPage(initialPage);
+        if (state == null) onUsbIntent(getIntent());
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("page", selectedPage.name());
+        state.putString("wifiAddress", wifiIp.getText().toString());
+        state.putString("eyepieceAddress", eyepieceIp.getText().toString());
+        state.putParcelable("pendingHostDevice", pendingHostDevice);
+        if (hostResultView.getVisibility() == View.VISIBLE) {
+            state.putString("hostResult", hostResultView.getText().toString());
+        }
+    }
+
+    private void openPage(Page page) {
+        View focused = getCurrentFocus();
+        if (focused instanceof EditText) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(), 0);
+        }
+        if (page == Page.HOME && selectedPage != Page.HOME) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backToOverview);
+        } else if (page != Page.HOME && selectedPage == Page.HOME) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backToOverview);
+        }
+        selectedPage = page;
+        dashboard.show(page);
+        if (page == Page.DIAGNOSIS) inspect();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        wifiStatusView.removeCallbacks(statusTicker);
-        wifiStatusView.post(statusTicker);
+        dashboard.root.removeCallbacks(statusTicker);
+        dashboard.root.post(statusTicker);
     }
 
     @Override protected void onPause() {
-        wifiStatusView.removeCallbacks(statusTicker);
+        dashboard.root.removeCallbacks(statusTicker);
         super.onPause();
     }
 
     @Override protected void onDestroy() {
+        if (selectedPage != Page.HOME) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backToOverview);
+        }
         unregisterReceiver(usbPermission);
         super.onDestroy();
+    }
+
+    private void stopCapture() {
+        if (stopService(new Intent(this, CaptureService.class))) {
+            CaptureService.wifiStatus = "Schermdeling gestopt";
+            showSessionStatus();
+        }
+    }
+
+    private void showSessionStatus() {
+        String label = "Sessie · " + CaptureService.wifiStatus;
+        if (!label.contentEquals(dashboard.sessionStatus.getText())) dashboard.sessionStatus.setText(label);
+    }
+
+    private void discoverGoggles() {
+        CaptureService.wifiStatus = "Zoekt Goggles 3…";
+        new Thread(() -> {
+            try {
+                DlnaCast target = DlnaCast.discover(this, "");
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    wifiIp.setText(target.descriptionUrl.toString());
+                    CaptureService.wifiStatus = target.name + " gevonden. Start het draadloze scherm.";
+                });
+            } catch (Exception e) {
+                CaptureService.wifiStatus = "Zoeken mislukt: " + e.getMessage();
+                Log.w("GogglesProbe", "WiFi-zoekactie mislukt", e);
+            }
+        }, "GogglesWifiProbe").start();
+    }
+
+    private void requestNetworkCapture(EditText address, String preference, int request) {
+        stopService(new Intent(this, CaptureService.class));
+        getPreferences(MODE_PRIVATE).edit().putString(preference, address.getText().toString().trim()).apply();
+        MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
+        startActivityForResult(manager.createScreenCaptureIntent(), request);
     }
 
     private void prepareUsbCapture() {
@@ -216,9 +231,7 @@ public final class MainActivity extends Activity {
                 .sorted(Comparator.comparing(UsbDevice::getDeviceName))
                 .toArray(UsbDevice[]::new);
         if (devices.length == 0) {
-            showHostResult(usb.getAccessoryList() != null
-                    ? "De Fold is nu USB-accessoire. Sluit voor de hostproef een USB-muis aan met OTG."
-                    : "Geen USB-apparaat gevonden. Sluit een USB-muis aan met OTG.");
+            showHostResult(emptyHostResult(usb));
             return;
         }
         if (devices.length == 1) {
@@ -232,6 +245,24 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Kies het testapparaat")
                 .setItems(labels, (dialog, index) -> requestHostDevice(usb, devices[index]))
                 .setNegativeButton("Annuleren", null).show();
+    }
+
+    private String emptyHostResult(UsbManager usb) {
+        String advice = " Test de USB-toegang van de app met een USB-stick via OTG.";
+        if (usb.getAccessoryList() != null) {
+            return "Android ziet de Fold als USB-accessoire." + advice;
+        }
+        InputManager input = getSystemService(InputManager.class);
+        for (int id : input.getInputDeviceIds()) {
+            InputDevice device = input.getInputDevice(id);
+            if (device != null && device.isExternal() && !device.isVirtual()
+                    && (device.supportsSource(InputDevice.SOURCE_MOUSE)
+                            || device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE))) {
+                return "Android ziet een externe muis. Voor de app verschijnt er geen USB-apparaat."
+                        + advice;
+            }
+        }
+        return "Er is geen USB-apparaat beschikbaar voor de app." + advice;
     }
 
     private void requestHostDevice(UsbManager usb, UsbDevice device) {
@@ -308,7 +339,10 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (wifiIp != null && intent.hasExtra("wifi_ip")) wifiIp.setText(intent.getStringExtra("wifi_ip"));
+        if (intent.hasExtra("wifi_ip")) {
+            wifiIp.setText(intent.getStringExtra("wifi_ip"));
+            openPage(Page.WIRELESS);
+        }
         inspect();
         onUsbIntent(intent);
     }
@@ -317,6 +351,7 @@ public final class MainActivity extends Activity {
         if (intent == null) return;
         UsbManager usb = getSystemService(UsbManager.class);
         if (UsbManager.ACTION_USB_ACCESSORY_ATTACHED.equals(intent.getAction())) {
+            if (hasDjiAccessory(usb) || EyepieceUsbAccessory.find(usb) != null) openPage(Page.USB);
             if (hasDjiAccessory(usb)) {
                 Log.i("GogglesProbe", "Android heeft de DJI USB-aansluiting in Goggles WiFi proef geopend");
             }
@@ -325,6 +360,7 @@ public final class MainActivity extends Activity {
         if (!UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) return;
         UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
         if (device == null || device.getVendorId() != 0x2ca3 || device.getProductId() != 0x0020) return;
+        openPage(Page.USB);
         String message = "DJI USB aangesloten: " + device.getDeviceName()
                 + ", product=" + device.getProductName()
                 + ", toestemming=" + usb.hasPermission(device);
