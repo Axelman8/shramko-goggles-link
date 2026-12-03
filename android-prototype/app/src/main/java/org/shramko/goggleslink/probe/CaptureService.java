@@ -25,11 +25,15 @@ public final class CaptureService extends Service {
     public static final String RESULT_DATA = "result_data";
     public static final String WIFI_MODE = "wifi_mode";
     public static final String WIFI_TARGET_IP = "wifi_target_ip";
+    public static final String EYEPIECE_MODE = "eyepiece_mode";
+    public static final String EYEPIECE_TARGET_IP = "eyepiece_target_ip";
     private static final String TAG = "GogglesProbe";
     public static volatile String wifiStatus = "niet gestart";
     private volatile boolean running;
     private boolean wifiMode;
+    private boolean eyepieceMode;
     private String wifiTargetIp;
+    private String eyepieceTargetIp;
     private MediaProjection projection;
     private MediaCodec encoder;
     private VirtualDisplay display;
@@ -37,8 +41,10 @@ public final class CaptureService extends Service {
     private Thread drain;
     private Thread discovery;
     private volatile LiveTsServer liveServer;
+    private volatile EyepieceTcpClient eyepieceClient;
     private volatile DlnaCast goggles;
     private final MpegTsMuxer muxer = new MpegTsMuxer();
+    private byte[] eyepieceCodecConfig = new byte[0];
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -48,12 +54,15 @@ public final class CaptureService extends Service {
             return START_NOT_STICKY;
         }
         wifiMode = intent.getBooleanExtra(WIFI_MODE, false);
+        eyepieceMode = intent.getBooleanExtra(EYEPIECE_MODE, false);
         wifiTargetIp = intent.getStringExtra(WIFI_TARGET_IP);
+        eyepieceTargetIp = intent.getStringExtra(EYEPIECE_TARGET_IP);
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("capture", "Schermcodering", NotificationManager.IMPORTANCE_LOW));
         Notification notice = new Notification.Builder(this, "capture")
                 .setContentTitle("Goggles Link proef")
-                .setContentText(wifiMode ? "Zoekt Goggles 3 via wifi" : "Scherm wordt als H.264 gecodeerd")
+                .setContentText(wifiMode ? "Zoekt Goggles 3 via wifi"
+                        : eyepieceMode ? "Verbindt met Eyepiece-ontvanger" : "Scherm wordt als H.264 gecodeerd")
                 .setSmallIcon(android.R.drawable.ic_menu_camera).build();
         startForeground(1, notice);
         try {
@@ -67,9 +76,13 @@ public final class CaptureService extends Service {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, wifiMode ? 30 : 60);
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, eyepieceMode ? 1 : 3);
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
-            if (wifiMode) {
+            if (eyepieceMode) {
+                format.setInteger(MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            }
+            if (wifiMode || eyepieceMode) {
                 // Screen capture may submit nothing while the display is unchanged.
                 // Keep the receiver fed with a fresh timestamp after an idle spell.
                 format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
@@ -87,6 +100,10 @@ public final class CaptureService extends Service {
             if (wifiMode) {
                 updateWifiStatus("Zoekt Goggles 3 op wifi");
                 discovery = new Thread(this::startWireless, "GogglesWifiDiscovery");
+                discovery.start();
+            } else if (eyepieceMode) {
+                updateWifiStatus("Verbindt met Eyepiece-ontvanger");
+                discovery = new Thread(this::startEyepiece, "GogglesEyepieceConnect");
                 discovery.start();
             }
             Log.i(TAG, "Schermcodering gestart: 1920x1080, doel " + (wifiMode ? 30 : 60) + " fps");
@@ -128,6 +145,20 @@ public final class CaptureService extends Service {
         }
     }
 
+    private void startEyepiece() {
+        try {
+            EyepieceTcpClient client = new EyepieceTcpClient(eyepieceTargetIp, 60,
+                    this::requestKeyframe, this::updateWifiStatus);
+            if (!running) { client.close(); return; }
+            eyepieceClient = client;
+        } catch (Exception e) {
+            if (!running) return;
+            updateWifiStatus("Eyepiece-test mislukt: " + e.getMessage());
+            Log.e(TAG, "Eyepiece-verbinding mislukt", e);
+            stopSelf();
+        }
+    }
+
     private void requestKeyframe() {
         try {
             Bundle params = new Bundle();
@@ -153,6 +184,7 @@ public final class CaptureService extends Service {
                         byte[] annexB = annexB(data);
                         if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                             muxer.setCodecConfig(annexB);
+                            eyepieceCodecConfig = annexB;
                         } else {
                             frames++;
                             LiveTsServer server = liveServer;
@@ -160,10 +192,15 @@ public final class CaptureService extends Service {
                                 boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                                 server.publish(muxer.frame(annexB, info.presentationTimeUs, key));
                             }
+                            EyepieceTcpClient client = eyepieceClient;
+                            if (client != null && annexB.length > 0) {
+                                boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                                client.publish(annexB, eyepieceCodecConfig, info.presentationTimeUs, key);
+                            }
                         }
                     }
                     encoder.releaseOutputBuffer(index, false);
-                } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && wifiMode) {
+                } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && (wifiMode || eyepieceMode)) {
                     MediaFormat output = encoder.getOutputFormat();
                     Log.i(TAG, "Encoderuitvoer: " + output);
                     ByteArrayOutputStream config = new ByteArrayOutputStream();
@@ -175,7 +212,9 @@ public final class CaptureService extends Service {
                         csd.get(value);
                         config.writeBytes(annexB(value));
                     }
-                    muxer.setCodecConfig(config.toByteArray());
+                    byte[] codecConfig = config.toByteArray();
+                    muxer.setCodecConfig(codecConfig);
+                    eyepieceCodecConfig = codecConfig;
                 }
                 long now = System.currentTimeMillis();
                 if (now - started >= 5000) {
@@ -210,6 +249,8 @@ public final class CaptureService extends Service {
         running = false;
         LiveTsServer server = liveServer;
         if (server != null) server.close();
+        EyepieceTcpClient client = eyepieceClient;
+        if (client != null) client.close();
         DlnaCast target = goggles;
         if (target != null) new Thread(target::stop, "GogglesWifiStop").start();
         if (discovery != null) discovery.interrupt();

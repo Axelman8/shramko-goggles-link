@@ -21,9 +21,11 @@ import android.widget.TextView;
 
 public final class MainActivity extends Activity {
     private static final int WIFI_CAPTURE_REQUEST = 8;
+    private static final int EYEPIECE_CAPTURE_REQUEST = 9;
     private TextView status;
     private TextView wifiStatusView;
     private EditText wifiIp;
+    private EditText eyepieceIp;
     private final Runnable statusTicker = new Runnable() {
         @Override public void run() {
             if (wifiStatusView == null) return;
@@ -38,7 +40,7 @@ public final class MainActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(24, 24, 24, 24);
         TextView explanation = new TextView(this);
-        explanation.setText("Voor beeld zonder kabel: zet de Goggles op Meer > Wireless Streaming en verbind ze met dezelfde wifi als de Fold. Deze draadloze weergave heeft enkele seconden vertraging en is niet geschikt voor een vliegsimulator.");
+        explanation.setText("Voor beeld zonder kabel: zet de Goggles op Meer > Wireless Streaming en verbind ze met dezelfde wifi of de hotspot van de Fold. Deze draadloze weergave heeft enkele seconden vertraging en is niet geschikt voor een vliegsimulator.");
         layout.addView(explanation);
         wifiStatusView = new TextView(this);
         layout.addView(wifiStatusView);
@@ -76,14 +78,32 @@ public final class MainActivity extends Activity {
         wifiIp.setText(getPreferences(MODE_PRIVATE).getString("goggles_ip", ""));
         if (getIntent().hasExtra("wifi_ip")) wifiIp.setText(getIntent().getStringExtra("wifi_ip"));
         Button stop = new Button(this);
-        stop.setText("STOP DRAADLOOS SCHERM");
+        stop.setText("STOP SCHERMDELING");
         stop.setOnClickListener(v -> stopService(new Intent(this, CaptureService.class)));
+        TextView eyepieceExplanation = new TextView(this);
+        eyepieceExplanation.setText("Eyepiece-proef: de ontvanger moet al op de Goggles draaien en op het netwerk luisteren. "
+                + "Deze knop start geen servicemodus op de bril. Gebruik alleen het lokale IP-adres van de Goggles.");
+        eyepieceIp = new EditText(this);
+        eyepieceIp.setSingleLine(true);
+        eyepieceIp.setHint("Goggles-IP voor Eyepiece (experimenteel)");
+        eyepieceIp.setText(getPreferences(MODE_PRIVATE).getString("eyepiece_ip", ""));
+        Button eyepiece = new Button(this);
+        eyepiece.setText("START EYEPIECE VIA NETWERK");
+        eyepiece.setOnClickListener(v -> {
+            stopService(new Intent(this, CaptureService.class));
+            getPreferences(MODE_PRIVATE).edit().putString("eyepiece_ip", eyepieceIp.getText().toString().trim()).apply();
+            MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            startActivityForResult(manager.createScreenCaptureIntent(), EYEPIECE_CAPTURE_REQUEST);
+        });
         status = new TextView(this);
         status.setTextIsSelectable(true);
         layout.addView(discover);
         layout.addView(wifiIp);
         layout.addView(wifi);
         layout.addView(stop);
+        layout.addView(eyepieceExplanation);
+        layout.addView(eyepieceIp);
+        layout.addView(eyepiece);
         layout.addView(inspect);
         layout.addView(status);
         ScrollView scroll = new ScrollView(this);
@@ -175,13 +195,21 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != WIFI_CAPTURE_REQUEST || resultCode != RESULT_OK || data == null) return;
+        if ((requestCode != WIFI_CAPTURE_REQUEST && requestCode != EYEPIECE_CAPTURE_REQUEST)
+                || resultCode != RESULT_OK || data == null) return;
         Intent service = new Intent(this, CaptureService.class);
         service.putExtra(CaptureService.RESULT_CODE, resultCode);
         service.putExtra(CaptureService.RESULT_DATA, data);
-        service.putExtra(CaptureService.WIFI_MODE, true);
-        service.putExtra(CaptureService.WIFI_TARGET_IP, wifiIp.getText().toString().trim());
+        if (requestCode == WIFI_CAPTURE_REQUEST) {
+            service.putExtra(CaptureService.WIFI_MODE, true);
+            service.putExtra(CaptureService.WIFI_TARGET_IP, wifiIp.getText().toString().trim());
+        } else {
+            service.putExtra(CaptureService.EYEPIECE_MODE, true);
+            service.putExtra(CaptureService.EYEPIECE_TARGET_IP, eyepieceIp.getText().toString().trim());
+        }
         startForegroundService(service);
-        status.append("\nWiFi-schermtest gestart; controleer het beeld in de bril.");
+        status.append(requestCode == WIFI_CAPTURE_REQUEST
+                ? "\nWiFi-schermtest gestart; controleer het beeld in de bril."
+                : "\nEyepiece-proef gestart; controleer de status hierboven.");
     }
 }

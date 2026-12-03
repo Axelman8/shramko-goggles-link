@@ -685,7 +685,7 @@ def _stale_receiver_gone(adb, total_s=STALE_WAIT_S, step_s=STALE_STEP_S):
         time.sleep(step_s)
 
 
-def deploy(adb, log=print, warn=None, buttons=False):
+def deploy(adb, log=print, warn=None, buttons=False, listen_lan=False):
     """Install and start the receiver. buttons=True (launcher --goggles-buttons, experimental in 1.3.1) starts
     the bridge with -b: it grabs the goggles buttons and ends on Back; the default starts it as 1.3.0 did,
     without -b, buttons left to the goggles. Order of device commands: read-only model and /vendor checks
@@ -749,24 +749,25 @@ def deploy(adb, log=print, warn=None, buttons=False):
                 break
         else:
             raise SystemExit('dji_glasses did not come up with the loader')
-        log('[6/6] start bridge + forward...')
+        log('[6/6] start bridge' + (' on local network...' if listen_lan else ' + forward...'))
         SESSION['buttons'] = bool(buttons)
         # SHRAMKO_RX_METRICS=1 (exactly) adds -M: the receiver logs "dispout[M]:" push-to-latch and refresh
         # interval every 3 s (measurement switch for live checks, t2-s stage 2c); any other value: no change
         metrics = ' -M' if os.environ.get('SHRAMKO_RX_METRICS') == '1' else ''
         adb.shell('rm -f /data/local/tmp/eyepiece.lock /data/local/tmp/eyepiece.log; '
-                  'setsid sh -c "exec %s%s%s -l /data/local/tmp/eyepiece.log" </dev/null >/dev/null 2>&1 &'
-                  % (BRIDGE_REMOTE, ' -b' if buttons else '', metrics))
+                  'setsid sh -c "exec %s%s%s%s -l /data/local/tmp/eyepiece.log" </dev/null >/dev/null 2>&1 &'
+                  % (BRIDGE_REMOTE, ' -b' if buttons else '', ' -A' if listen_lan else '', metrics))
         # -b only with --goggles-buttons: the bridge holds the goggles buttons and ends on Back (lane p131-b2)
         time.sleep(3)
-        listening = '0100007F:A5B4' in adb.shell('cat /proc/net/tcp')
+        listening = ('00000000:A5B4' if listen_lan else '0100007F:A5B4') in adb.shell('cat /proc/net/tcp')
         if not listening:
             raise SystemExit('bridge not listening on %d; see adb shell cat /data/local/tmp/eyepiece.log' % EP_PORT)
-        adb.forward(EP_PORT)
+        if not listen_lan:
+            adb.forward(EP_PORT)
     except BaseException:
         stop_receiver(adb, log=log, warn=warn)   # bridge, stock dji_glasses, enforcing; never raises
         raise
-    log('      bridge listening on %d, port forwarded' % EP_PORT)
+    log('      bridge listening on %s:%d' % ('LAN' if listen_lan else 'USB-forward', EP_PORT))
 
 
 # Stage 7: stop and uninstall. inject.sh does `stop dji_glasses` (init service from
@@ -1481,16 +1482,38 @@ def main():
     p = argparse.ArgumentParser(description='Deploy Eyepiece to Goggles 3 and stream the PC screen.')
     p.add_argument('--adb')
     p.add_argument('--no-stream', action='store_true', help='deploy only, do not start the sender')
+    p.add_argument('--lan-receiver', action='store_true',
+                   help='experimental: listen for the Android Eyepiece sender on the local network')
     p.add_argument('--source', choices=('desktop', 'test'), default='desktop')
     p.add_argument('--keyframe-seconds', type=int, default=1)
     args, rest = p.parse_known_args()
+    if args.no_stream and args.lan_receiver:
+        p.error('--lan-receiver needs this process to stay open; do not combine it with --no-stream')
 
     adb = Adb(find_adb(args.adb))
     if not adb.online():
         raise SystemExit('no adb device. Enable ADB first: python goggles_usb.py then enable().')
     import deadman                       # the watchdog acts without the keep-alive (defect D, gate 5)
     deadman.install(adb, active=lambda: deadman.session_active(SESSION))
-    deploy(adb, log=deadman.marking(print))
+    deploy(adb, log=deadman.marking(print), listen_lan=args.lan_receiver)
+    if args.lan_receiver:
+        print('Eyepiece network receiver active on port 42420. Use only on a trusted local network.', flush=True)
+        try:
+            address = re.search(r'\binet (\d{1,3}(?:\.\d{1,3}){3})/', adb.shell('ip -4 addr show wlan0'))
+            print('Goggles Wi-Fi address: ' + (address.group(1) if address else 'not connected'), flush=True)
+        except Exception as e:  # noqa: BLE001 - the watchdog still guards the live receiver
+            print('Goggles Wi-Fi address could not be read: ' + str(e), flush=True)
+        print('Keep this process and the USB cable connected for this first test; Ctrl+C restores stock.',
+              flush=True)
+        try:
+            while True:
+                if '00000000:A5B4' not in adb.shell('cat /proc/net/tcp'):
+                    raise RuntimeError('Eyepiece network receiver stopped listening')
+                deadman.progress()
+                time.sleep(3)
+        finally:
+            stop_receiver(adb)
+        return
     if args.no_stream:
         print('Deployed. Start the stream with: python eyepiece-pc/eyepiece_pc.py', flush=True)
         return
