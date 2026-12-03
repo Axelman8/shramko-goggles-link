@@ -10,9 +10,13 @@ import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Document;
@@ -45,61 +49,83 @@ final class DlnaCast {
         }
         WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         int ip = wifi.getConnectionInfo().getIpAddress();
-        if (ip == 0) throw new IllegalStateException("Fold is niet met wifi verbonden");
-        byte[] raw = {(byte) ip, (byte) (ip >>> 8), (byte) (ip >>> 16), (byte) (ip >>> 24)};
-        InetAddress local = InetAddress.getByAddress(raw);
-        Log.i("GogglesProbe", "WiFi-zoekactie vanaf " + local.getHostAddress()
-                + (ipHint == null ? "" : " naar " + ipHint));
+        Set<InetAddress> locals = new LinkedHashSet<>();
+        if (ip != 0) {
+            byte[] raw = {(byte) ip, (byte) (ip >>> 8), (byte) (ip >>> 16), (byte) (ip >>> 24)};
+            locals.add(InetAddress.getByAddress(raw));
+        }
+        // A phone hotspot uses a separate Wi-Fi interface and getConnectionInfo()
+        // commonly returns 0 when there is no upstream Wi-Fi connection.
+        Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+        if (interfaces != null) for (NetworkInterface iface : Collections.list(interfaces)) {
+            String name = iface.getName().toLowerCase(java.util.Locale.ROOT);
+            if (!(name.startsWith("wlan") || name.startsWith("swlan")
+                    || name.startsWith("ap") || name.startsWith("wifi")) || !iface.isUp()) continue;
+            for (InetAddress address : Collections.list(iface.getInetAddresses())) {
+                if (address.getAddress().length == 4 && address.isSiteLocalAddress()) locals.add(address);
+            }
+        }
+        if (locals.isEmpty()) throw new IllegalStateException("Geen wifi- of hotspotadres op de Fold");
         WifiManager.MulticastLock lock = wifi.createMulticastLock("GogglesLinkDiscovery");
         lock.setReferenceCounted(false);
         lock.acquire();
-        try (DatagramSocket socket = new DatagramSocket(new InetSocketAddress(local, 0))) {
-            socket.setSoTimeout(700);
-            boolean directed = ipHint != null && !ipHint.isBlank();
-            if (directed && !ipHint.matches("(?:\\d{1,3}\\.){3}\\d{1,3}"))
-                throw new IllegalArgumentException("Ongeldig IP-adres voor de Goggles");
-            InetAddress multicast = InetAddress.getByName(directed ? ipHint : "239.255.255.250");
-            String[] searches = {SERVICE, "urn:schemas-upnp-org:device:MediaRenderer:1", "ssdp:all"};
-            for (int repeat = 0; repeat < 2; repeat++) {
-                for (String search : searches) {
-                    String request = "M-SEARCH * HTTP/1.1\r\nHOST: " + multicast.getHostAddress() + ":1900\r\n"
-                            + "MAN: \"ssdp:discover\"\r\n"
-                            + (directed ? "" : "MX: 2\r\n") + "ST: " + search + "\r\n\r\n";
-                    byte[] data = request.getBytes(StandardCharsets.US_ASCII);
-                    socket.send(new DatagramPacket(data, data.length, multicast, 1900));
+        try {
+            int totalReplies = 0;
+            for (InetAddress local : locals) {
+                Log.i("GogglesProbe", "WiFi-zoekactie vanaf " + local.getHostAddress()
+                        + (ipHint == null ? "" : " naar " + ipHint));
+                try (DatagramSocket socket = new DatagramSocket(new InetSocketAddress(local, 0))) {
+                    socket.setSoTimeout(700);
+                    boolean directed = ipHint != null && !ipHint.isBlank();
+                    if (directed && !ipHint.matches("(?:\\d{1,3}\\.){3}\\d{1,3}"))
+                        throw new IllegalArgumentException("Ongeldig IP-adres voor de Goggles");
+                    InetAddress multicast = InetAddress.getByName(directed ? ipHint : "239.255.255.250");
+                    String[] searches = {SERVICE, "urn:schemas-upnp-org:device:MediaRenderer:1", "ssdp:all"};
+                    for (int repeat = 0; repeat < 2; repeat++) {
+                        for (String search : searches) {
+                            String request = "M-SEARCH * HTTP/1.1\r\nHOST: " + multicast.getHostAddress() + ":1900\r\n"
+                                    + "MAN: \"ssdp:discover\"\r\n"
+                                    + (directed ? "" : "MX: 2\r\n") + "ST: " + search + "\r\n\r\n";
+                            byte[] data = request.getBytes(StandardCharsets.US_ASCII);
+                            socket.send(new DatagramPacket(data, data.length, multicast, 1900));
+                        }
+                    }
+                    Set<String> locations = new HashSet<>();
+                    DlnaCast found = null;
+                    int replies = 0;
+                    long until = System.currentTimeMillis() + 6000;
+                    while (System.currentTimeMillis() < until) {
+                        byte[] data = new byte[8192];
+                        DatagramPacket reply = new DatagramPacket(data, data.length);
+                        try { socket.receive(reply); } catch (java.net.SocketTimeoutException ignored) { continue; }
+                        replies++;
+                        if (directed && !reply.getAddress().equals(multicast)) continue;
+                        String packet = new String(data, 0, reply.getLength(), StandardCharsets.UTF_8);
+                        for (String line : packet.split("\\r?\\n")) {
+                            if (!line.regionMatches(true, 0, "LOCATION:", 0, 9)) continue;
+                            String location = line.substring(9).trim();
+                            if (!locations.add(location)) continue;
+                            try {
+                                URL url = new URL(location);
+                                if (!"http".equalsIgnoreCase(url.getProtocol())
+                                        || !url.getHost().equals(reply.getAddress().getHostAddress())) continue;
+                                DlnaCast candidate = readDescription(url, reply.getAddress());
+                                if (candidate == null) continue;
+                                if (found != null && !found.address.equals(candidate.address))
+                                    throw new IllegalStateException("Meerdere Goggles gevonden; kies er één handmatig");
+                                found = candidate;
+                            } catch (IllegalStateException e) { throw e; }
+                            catch (Exception e) { Log.i("GogglesProbe", "SSDP-omschrijving overgeslagen: " + e); }
+                        }
+                    }
+                    if (found != null) return found;
+                    totalReplies += replies;
+                } catch (java.net.SocketException e) {
+                    Log.w("GogglesProbe", "Zoeken via " + local.getHostAddress() + " mislukt", e);
                 }
             }
-            Set<String> locations = new HashSet<>();
-            DlnaCast found = null;
-            int replies = 0;
-            long until = System.currentTimeMillis() + 6000;
-            while (System.currentTimeMillis() < until) {
-                byte[] data = new byte[8192];
-                DatagramPacket reply = new DatagramPacket(data, data.length);
-                try { socket.receive(reply); } catch (java.net.SocketTimeoutException ignored) { continue; }
-                replies++;
-                if (directed && !reply.getAddress().equals(multicast)) continue;
-                String packet = new String(data, 0, reply.getLength(), StandardCharsets.UTF_8);
-                for (String line : packet.split("\\r?\\n")) {
-                    if (!line.regionMatches(true, 0, "LOCATION:", 0, 9)) continue;
-                    String location = line.substring(9).trim();
-                    if (!locations.add(location)) continue;
-                    try {
-                        URL url = new URL(location);
-                        if (!"http".equalsIgnoreCase(url.getProtocol())
-                                || !url.getHost().equals(reply.getAddress().getHostAddress())) continue;
-                        DlnaCast candidate = readDescription(url, reply.getAddress());
-                        if (candidate == null) continue;
-                        if (found != null && !found.address.equals(candidate.address))
-                            throw new IllegalStateException("Meerdere Goggles gevonden; kies er één handmatig");
-                        found = candidate;
-                    } catch (IllegalStateException e) { throw e; }
-                    catch (Exception e) { Log.i("GogglesProbe", "SSDP-omschrijving overgeslagen: " + e); }
-                }
-            }
-            if (found == null) throw new IllegalStateException("Geen Goggles 3 op wifi gevonden (" + replies
+            throw new IllegalStateException("Geen Goggles 3 op wifi of hotspot gevonden (" + totalReplies
                     + " zoekantwoorden); open Meer > Wireless Streaming");
-            return found;
         } finally { lock.release(); }
     }
 
