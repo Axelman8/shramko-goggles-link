@@ -125,7 +125,8 @@ final class EyepieceClient implements AutoCloseable {
                     int height = Short.toUnsignedInt(info.getShort());
                     int decoder = info.get() & 255;
                     verified = true;
-                    status.accept("Eyepiece-ontvanger: " + width + "x" + height + ", decoder " + decoder);
+                    status.accept("Eyepiece-ontvanger antwoordt (" + width + "x" + height
+                            + ", decoder " + decoder + "). Wacht op bevestigde videoframes.");
                     requestKeyframe.run();
                 } else if (message.type == EyepieceProtocol.FRAME && message.body.length >= 40) {
                     shown++;
@@ -135,7 +136,7 @@ final class EyepieceClient implements AutoCloseable {
                         frame.position(32);
                         long queueDepth = Integer.toUnsignedLong(frame.getInt());
                         long dropped = Integer.toUnsignedLong(frame.getInt());
-                        status.accept("Eyepiece toont " + shown + " frames; wachtrij " + queueDepth
+                        status.accept("Eyepiece-ontvanger bevestigt " + shown + " videoframes; wachtrij " + queueDepth
                                 + ", gemist " + dropped);
                         lastReport = now;
                     }

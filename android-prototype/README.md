@@ -32,6 +32,8 @@ Vanaf APK 0.6 kan Android **Goggles WiFi proef** ook kiezen bij de standaard DJI
 
 Bij de rechtstreekse kabelproef op 2026-12-03 opende Android **Goggles WiFi proef**. De aansluiting bleef `DJI / com.dji.logiclink`. Op het geteste Android-profiel was DJI Fly op dat moment niet geïnstalleerd, dus de appkeuze met beide apps aanwezig is nog niet getest.
 
+Vanaf APK 0.7 staat de **USB-status** bovenaan op de Fold. **DJI-verbinding herkend** betekent dat de kabel werkt en de bril zich in zijn gewone DJI-modus meldt. **Eyepiece USB-bridge gevonden** betekent dat het USB-accessoire zich als Eyepiece meldt. Bij een gestarte schermdeling toont de sessiemelding apart of de ontvanger antwoordt en hoeveel videoframes hij bevestigt. Voor de zichtcontrole kijk je in de Goggles zelf.
+
 Voor een proef met een Linux-testhost en een aangesloten Android-telefoon:
 
 1. Bouw `goggles-mods/eyepiece_usb_host.c` met `cc -O2 -Wall -Wextra -o eyepiece_usb_host goggles-mods/eyepiece_usb_host.c`. Installeer APK 0.5 op Android.
