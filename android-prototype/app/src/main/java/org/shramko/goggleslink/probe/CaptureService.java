@@ -223,6 +223,7 @@ public final class CaptureService extends Service {
                 }
             } catch (Exception e) {
                 if (running) Log.e(TAG, "Encoderfout", e);
+                stopSelf();
                 break;
             }
         }

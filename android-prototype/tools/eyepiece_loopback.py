@@ -109,7 +109,7 @@ def sps_constraints(nal):
 
 
 def run(seconds=20):
-    frames = keys = size = 0
+    frames = keys = size = pings = 0
     first_sps = None
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -131,6 +131,12 @@ def run(seconds=20):
                     kind, flags, body = message(connection)
                 except EOFError:
                     break
+                if kind == 2:
+                    if len(body) != 8:
+                        raise ValueError("invalid EP_PING")
+                    pings += 1
+                    send(connection, 0x82, body + struct.pack("<Q", time.monotonic_ns() // 1000))
+                    continue
                 if kind != 1:
                     continue
                 if len(body) < VIDEO.size:
@@ -148,7 +154,7 @@ def run(seconds=20):
                             break
                 now_us = time.monotonic_ns() // 1000
                 send(connection, 0x84, FRAME.pack(pts, now_us, now_us, 0, 0, 0, 0))
-            print(f"received frames={frames} keys={keys} bytes={size}", flush=True)
+            print(f"received frames={frames} keys={keys} bytes={size} pings={pings}", flush=True)
 
 
 if __name__ == "__main__":

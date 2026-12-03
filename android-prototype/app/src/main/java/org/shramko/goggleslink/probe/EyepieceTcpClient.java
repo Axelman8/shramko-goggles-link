@@ -25,6 +25,8 @@ final class EyepieceTcpClient implements AutoCloseable {
     private final Thread reader;
     private final AtomicBoolean running = new AtomicBoolean(true);
     private volatile boolean verified;
+    private volatile long lastPingUs;
+    private volatile long lastPongNanos = System.nanoTime();
     private boolean needKeyframe = true;
 
     EyepieceTcpClient(String target, int fps, Runnable requestKeyframe,
@@ -72,9 +74,18 @@ final class EyepieceTcpClient implements AutoCloseable {
     private void writeLoop() {
         try {
             OutputStream output = socket.getOutputStream();
+            long nextPingNanos = 0;
             while (running.get()) {
                 byte[] packet = queue.poll(1, TimeUnit.SECONDS);
                 if (packet != null) output.write(packet);
+                long now = System.nanoTime();
+                if (now >= nextPingNanos) {
+                    lastPingUs = now / 1000;
+                    output.write(EyepieceProtocol.ping(lastPingUs));
+                    nextPingNanos = now + TimeUnit.SECONDS.toNanos(3);
+                }
+                if (now - lastPongNanos > TimeUnit.SECONDS.toNanos(15))
+                    throw new IllegalStateException("Geen antwoord op Eyepiece PING gedurende 15 seconden");
             }
         } catch (Exception e) {
             if (running.get()) status.accept("Eyepiece verzenden gestopt: " + e.getMessage());
@@ -109,6 +120,9 @@ final class EyepieceTcpClient implements AutoCloseable {
                                 + ", gemist " + dropped);
                         lastReport = now;
                     }
+                } else if (message.type == EyepieceProtocol.PONG && message.body.length == 16) {
+                    long echoed = ByteBuffer.wrap(message.body).order(ByteOrder.LITTLE_ENDIAN).getLong();
+                    if (echoed == lastPingUs) lastPongNanos = System.nanoTime();
                 }
             }
         } catch (Exception e) {

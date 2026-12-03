@@ -12,6 +12,7 @@ public final class EyepieceProtocolSelfTest {
 
     public static void main(String[] args) throws Exception {
         equal("455004000800000080073804003c0000", EyepieceProtocol.stream(1920, 1080, 60));
+        equal("455002000800000040e2010000000000", EyepieceProtocol.ping(123456));
         equal("455001011900000040e2010000000000000000000000000109f000000001658899",
                 EyepieceProtocol.video(HexFormat.of().parseHex("00000001658899"), null, 123456, true));
         EyepieceProtocol.Message response = EyepieceProtocol.read(new ByteArrayInputStream(

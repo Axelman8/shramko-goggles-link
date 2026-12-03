@@ -10,9 +10,11 @@ import java.nio.ByteOrder;
 final class EyepieceProtocol {
     static final int PORT = 42420;
     static final int VIDEO = 0x01;
+    static final int PING = 0x02;
     static final int STREAM = 0x04;
     static final int FRAME = 0x84;
     static final int INFO = 0x85;
+    static final int PONG = 0x82;
     static final int MAX_PAYLOAD = 4 << 20;
 
     private EyepieceProtocol() {}
@@ -21,6 +23,12 @@ final class EyepieceProtocol {
         ByteBuffer packet = packet(STREAM, 0, 8);
         packet.putShort((short) width).putShort((short) height);
         packet.put((byte) 0).put((byte) fps).putShort((short) 0); // H.264, reserved
+        return packet.array();
+    }
+
+    static byte[] ping(long timestampUs) {
+        ByteBuffer packet = packet(PING, 0, 8);
+        packet.putLong(timestampUs);
         return packet.array();
     }
 
