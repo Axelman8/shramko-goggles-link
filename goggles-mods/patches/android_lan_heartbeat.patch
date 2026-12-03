@@ -1,0 +1,19 @@
+diff --git a/mods/eyepiece/bridge/eyepiece_bridge.c b/mods/eyepiece/bridge/eyepiece_bridge.c
+index 64f4c2f..9de28c0 100644
+--- a/mods/eyepiece/bridge/eyepiece_bridge.c
++++ b/mods/eyepiece/bridge/eyepiece_bridge.c
+@@ -528,6 +528,14 @@ static void serve_client(int fd) {
+             uint64_t pong[2] = { 0, now_us() };
+             if (h.len >= 8) memcpy(&pong[0], p, 8);
+             tx(EP_PONG, pong, sizeof(pong));
++            /* A connected phone with an active video stream can be observed by
++             * the on-device watchdog without relying on reads of MCU pose data.
++             * The watchdog still decides whether phone mode is armed. */
++            if (h.len == 8 && frames > 0) {
++                int alive = open("/data/local/tmp/natartos_watchdog.phone",
++                                 O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
++                if (alive >= 0) close(alive);
++            }
+             break;
+         }
+         case EP_CTRL:
