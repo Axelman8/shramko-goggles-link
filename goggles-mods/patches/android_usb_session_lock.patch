@@ -1,0 +1,28 @@
+diff --git a/mods/eyepiece/bridge/eyepiece_bridge.c b/mods/eyepiece/bridge/eyepiece_bridge.c
+--- a/mods/eyepiece/bridge/eyepiece_bridge.c
++++ b/mods/eyepiece/bridge/eyepiece_bridge.c
+@@ -623,21 +623,14 @@ static int take_over(void) {
+     int fd = open(tmp_path("eyepiece.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+-    if (fd < 0) return 0;                        /* no lock dir: old behaviour */
++    if (fd < 0) return -1;
+     if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+-        char b[16] = {0};
+-        (void)!pread(fd, b, sizeof(b) - 1, 0);
+-        pid_t old = (pid_t)atoi(b);
+-        fprintf(stderr, "another bridge (pid %d) is running: asking it to exit\n", (int)old);
+-        if (old > 1) kill(old, SIGTERM);
+-        int ok = 0;
+-        for (int i = 0; i < 50 && !ok; i++) { usleep(100000); ok = flock(fd, LOCK_EX | LOCK_NB) == 0; }
+-        if (!ok && old > 1) {
+-            kill(old, SIGKILL);                  /* its helper stops the MCU on parent death */
+-            for (int i = 0; i < 30 && !ok; i++) { usleep(100000); ok = flock(fd, LOCK_EX | LOCK_NB) == 0; }
+-        }
+-        if (!ok) { close(fd); return -1; }
+-        g_took_over = 1;
++        fprintf(stderr, "another Eyepiece receiver is active\n");
++        close(fd);
++        return -1;
+     }
+     char b[16];
+     int n = snprintf(b, sizeof(b), "%d\n", (int)getpid());
+     if (ftruncate(fd, 0) == 0) (void)!pwrite(fd, b, (size_t)n, 0);

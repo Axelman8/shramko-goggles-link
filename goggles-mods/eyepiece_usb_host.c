@@ -2,6 +2,7 @@
 // Relay a cooperating Android app over Android Open Accessory to local Eyepiece.
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/usb/ch9.h>
@@ -20,7 +21,12 @@
 
 #define TRANSFER_SIZE 16384
 #define AOA_VENDOR 0x18d1
+#ifndef USB_DEVICES
+#define USB_DEVICES "/sys/bus/usb/devices"
+#endif
+#ifndef EYEPIECE_PORT
 #define EYEPIECE_PORT 42420
+#endif
 
 struct device {
     unsigned bus, number, vendor, product;
@@ -38,7 +44,7 @@ static _Noreturn void syscall_failed(const char *message) {
 
 static bool read_attribute(const char *port, const char *name, int base, unsigned *out) {
     char path[128], line[32], *end;
-    snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/%s", port, name);
+    snprintf(path, sizeof(path), USB_DEVICES "/%s/%s", port, name);
     FILE *file = fopen(path, "r");
     if (!file) return false;
     bool read = fgets(line, sizeof(line), file) != NULL;
@@ -84,11 +90,49 @@ static bool accessory(struct device device) {
     return device.vendor == AOA_VENDOR && (device.product == 0x2d00 || device.product == 0x2d01);
 }
 
-static int start_accessory(const char *port, unsigned vendor, unsigned product) {
+static bool valid_port(const char *name) {
+    return strlen(name) <= 31 && isdigit((unsigned char)name[0]) &&
+           strspn(name, "0123456789-.") == strlen(name) && strchr(name, '-') != NULL;
+}
+
+static bool has_serial(const char *port, const char *serial) {
+    char path[128], actual[65];
+    snprintf(path, sizeof(path), USB_DEVICES "/%s/serial", port);
+    FILE *file = fopen(path, "r");
+    if (!file) return false;
+    bool read = fgets(actual, sizeof(actual), file) != NULL;
+    fclose(file);
+    if (!read) return false;
+    actual[strcspn(actual, "\r\n")] = '\0';
+    return strcmp(serial, actual) == 0;
+}
+
+static bool find_fold(const char *serial, char port[32]) {
+    DIR *usb = opendir(USB_DEVICES);
+    if (!usb) syscall_failed("Read USB ports");
+    unsigned matches = 0;
+    struct dirent *entry;
+    while ((entry = readdir(usb)) != NULL) {
+        const char *name = entry->d_name;
+        if (!valid_port(name)) continue;
+        struct device phone;
+        if (device_at(name, &phone) && phone.vendor == 0x04e8 && phone.product == 0x6860
+                && has_serial(name, serial)) {
+            memcpy(port, name, strlen(name) + 1);
+            matches++;
+        }
+    }
+    closedir(usb);
+    if (matches > 1) fail("More than one USB phone matches the configured serial.");
+    return matches == 1;
+}
+
+static int start_accessory(const char *port, unsigned vendor, unsigned product, const char *serial) {
     struct device phone;
     if (!device_at(port, &phone)) fail("No USB device found on the specified physical port.");
     if (phone.vendor == AOA_VENDOR || phone.vendor != vendor || phone.product != product)
         fail("Expected the selected phone in normal USB mode. An existing accessory is left alone.");
+    if (serial && !has_serial(port, serial)) fail("The selected USB device changed.");
     int fd = open_device(phone);
     unsigned char version[2];
     if (control(fd, USB_DIR_IN | USB_TYPE_VENDOR, 51, 0, version, sizeof(version)) != 2
@@ -112,7 +156,7 @@ static int start_accessory(const char *port, unsigned vendor, unsigned product) 
     for (int attempt = 0; attempt < 50; attempt++) {
         struct device ready;
         if (device_at(port, &ready) && ready.bus == phone.bus && ready.number != phone.number
-                && accessory(ready)) {
+                && accessory(ready) && (!serial || has_serial(port, serial))) {
             return open_device(ready);
         }
         usleep(100000);
@@ -154,19 +198,29 @@ static void accessory_endpoints(int fd, unsigned *in, unsigned *out) {
 }
 
 static int connect_receiver(void) {
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) syscall_failed("Eyepiece socket");
     struct sockaddr_in local = {
         .sin_family = AF_INET, .sin_port = htons(EYEPIECE_PORT),
         .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
     };
-    if (connect(fd, (struct sockaddr *)&local, sizeof(local)) < 0)
-        syscall_failed("Start the local Eyepiece receiver on 127.0.0.1:42420");
-    int one = 1;
-    struct timeval limit = {.tv_sec = 2};
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
-    return fd;
+    for (int attempt = 0; attempt < 60; attempt++) {
+        int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) syscall_failed("Eyepiece socket");
+        if (connect(fd, (struct sockaddr *)&local, sizeof(local)) == 0) {
+            int one = 1;
+            struct timeval limit = {.tv_sec = 2};
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+            return fd;
+        }
+        int error = errno;
+        close(fd);
+        if (error != ECONNREFUSED) {
+            errno = error;
+            syscall_failed("Connect to local Eyepiece receiver");
+        }
+        usleep(100000);
+    }
+    fail("Local Eyepiece receiver did not start.");
 }
 
 static bool send_all(int fd, const unsigned char *data, size_t length) {
@@ -265,13 +319,28 @@ static void relay(int usb, unsigned in, unsigned out, int receiver) {
 int main(int argc, char **argv) {
     unsigned vendor, product;
     char extra;
-    if (argc != 3 || strlen(argv[1]) > 31 || !isdigit((unsigned char)argv[1][0])
-            || strspn(argv[1], "0123456789-.") != strlen(argv[1])
-            || !strchr(argv[1], '-') || sscanf(argv[2], "%4x:%4x%c", &vendor, &product, &extra) != 2
-            || vendor == 0 || product == 0)
-        fail("Usage: eyepiece_usb_host <physical USB port, e.g. 1-1> <phone VID:PID>");
+    const char *serial = NULL;
+    const char *port = argc == 3 ? argv[1] : "";
+    char selected[32] = {0};
+    if (argc == 3 && !strcmp(port, "--fold-serial")) {
+        serial = argv[2];
+        if (!*serial || strlen(serial) > 48 || strspn(serial,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(serial))
+            fail("Invalid Fold USB serial.");
+        for (int attempt = 0; attempt < 300 && !find_fold(serial, selected); attempt++) {
+            selected[0] = '\0';
+            usleep(100000);
+        }
+        if (!selected[0]) fail("Configured Fold not found in normal USB mode. Existing DJI accessories are left alone.");
+        port = selected;
+        vendor = 0x04e8;
+        product = 0x6860;
+    } else if (argc != 3 || !valid_port(port)
+            || sscanf(argv[2], "%4x:%4x%c", &vendor, &product, &extra) != 2 || vendor == 0 || product == 0) {
+        fail("Usage: eyepiece_usb_host <physical USB port> <phone VID:PID> or --fold-serial <USB serial>");
+    }
     int receiver = connect_receiver();
-    int usb = start_accessory(argv[1], vendor, product);
+    int usb = start_accessory(port, vendor, product, serial);
     unsigned in = 0, out = 0;
     accessory_endpoints(usb, &in, &out);
     puts("Accessory ready. Start Eyepiece via USB in the Android app.");
