@@ -38,7 +38,7 @@ public final class MainActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(24, 24, 24, 24);
         TextView explanation = new TextView(this);
-        explanation.setText("Voor beeld zonder kabel: zet de Goggles op Meer > Wireless Streaming en verbind ze met dezelfde wifi als de Fold.");
+        explanation.setText("Voor beeld zonder kabel: zet de Goggles op Meer > Wireless Streaming en verbind ze met dezelfde wifi als de Fold. Deze draadloze weergave heeft enkele seconden vertraging en is niet geschikt voor een vliegsimulator.");
         layout.addView(explanation);
         wifiStatusView = new TextView(this);
         layout.addView(wifiStatusView);
