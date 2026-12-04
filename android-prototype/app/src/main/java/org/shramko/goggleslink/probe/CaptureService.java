@@ -29,12 +29,14 @@ public final class CaptureService extends Service {
     public static final String EYEPIECE_MODE = "eyepiece_mode";
     public static final String EYEPIECE_TARGET_IP = "eyepiece_target_ip";
     public static final String EYEPIECE_USB = "eyepiece_usb";
+    public static final String EYEPIECE_USB_DEVICE_NAME = "eyepiece_usb_device_name";
     private static final String TAG = "GogglesProbe";
     public static volatile String wifiStatus = "niet gestart";
     private volatile boolean running;
     private boolean wifiMode;
     private boolean eyepieceMode;
     private boolean eyepieceUsb;
+    private String eyepieceUsbDeviceName;
     private String wifiTargetIp;
     private String eyepieceTargetIp;
     private MediaProjection projection;
@@ -43,6 +45,7 @@ public final class CaptureService extends Service {
     private Surface input;
     private Thread drain;
     private Thread discovery;
+    private final ConnectionTask eyepieceConnection = new ConnectionTask();
     private volatile LiveTsServer liveServer;
     private volatile EyepieceClient eyepieceClient;
     private volatile DlnaCast goggles;
@@ -59,6 +62,7 @@ public final class CaptureService extends Service {
         wifiMode = intent.getBooleanExtra(WIFI_MODE, false);
         eyepieceMode = intent.getBooleanExtra(EYEPIECE_MODE, false);
         eyepieceUsb = intent.getBooleanExtra(EYEPIECE_USB, false);
+        eyepieceUsbDeviceName = intent.getStringExtra(EYEPIECE_USB_DEVICE_NAME);
         wifiTargetIp = intent.getStringExtra(WIFI_TARGET_IP);
         eyepieceTargetIp = intent.getStringExtra(EYEPIECE_TARGET_IP);
         NotificationManager notifications = getSystemService(NotificationManager.class);
@@ -107,8 +111,7 @@ public final class CaptureService extends Service {
                 discovery.start();
             } else if (eyepieceMode) {
                 updateWifiStatus("Verbindt met Eyepiece-ontvanger");
-                discovery = new Thread(this::startEyepiece, "GogglesEyepieceConnect");
-                discovery.start();
+                eyepieceConnection.start(this::startEyepiece);
             }
             Log.i(TAG, "Schermcodering gestart: 1920x1080, doel " + (wifiMode ? 30 : 60) + " fps");
         } catch (Exception e) {
@@ -149,24 +152,39 @@ public final class CaptureService extends Service {
         }
     }
 
-    private void startEyepiece() {
+    private EyepieceClient startEyepiece() {
+        EyepieceClient client = null;
         try {
-            EyepieceClient.Link link = eyepieceUsb
-                    ? EyepieceUsbAccessory.open(getSystemService(UsbManager.class))
-                    : EyepieceClient.openTcp(eyepieceTargetIp);
-            EyepieceClient client = new EyepieceClient(link, 60,
+            if (!running) return null;
+            EyepieceClient.Link link;
+            if (!eyepieceUsb) {
+                link = EyepieceClient.openTcp(eyepieceTargetIp);
+            } else if (eyepieceUsbDeviceName != null) {
+                updateWifiStatus("Opent Eyepiece via USB-ADB");
+                link = UsbAdbBridge.open(this, eyepieceUsbDeviceName);
+            } else {
+                updateWifiStatus("Opent Eyepiece via USB-accessoire");
+                link = EyepieceUsbAccessory.open(getSystemService(UsbManager.class));
+            }
+            client = new EyepieceClient(link, 60,
                     this::requestKeyframe, this::updateWifiStatus, this::stopSelf);
             synchronized (this) {
-                if (!running) { client.close(); return; }
-                eyepieceClient = client;
-                client.start();
+                if (running) {
+                    client.start();
+                    eyepieceClient = client;
+                    return client;
+                }
             }
+            client.close();
         } catch (Exception e) {
-            if (!running) return;
-            updateWifiStatus("Eyepiece-test mislukt: " + e.getMessage());
-            Log.e(TAG, "Eyepiece-verbinding mislukt", e);
-            stopSelf();
+            if (client != null) client.close();
+            if (running) {
+                updateWifiStatus("Eyepiece-test mislukt: " + e.getMessage());
+                Log.e(TAG, "Eyepiece-verbinding mislukt", e);
+                stopSelf();
+            }
         }
+        return null;
     }
 
     private void requestKeyframe() {
@@ -257,14 +275,13 @@ public final class CaptureService extends Service {
     }
 
     @Override public void onDestroy() {
-        EyepieceClient client;
         synchronized (this) {
             running = false;
-            client = eyepieceClient;
+            eyepieceClient = null;
         }
+        eyepieceConnection.close();
         LiveTsServer server = liveServer;
         if (server != null) server.close();
-        if (client != null) client.close();
         DlnaCast target = goggles;
         if (target != null) new Thread(target::stop, "GogglesWifiStop").start();
         if (discovery != null) discovery.interrupt();

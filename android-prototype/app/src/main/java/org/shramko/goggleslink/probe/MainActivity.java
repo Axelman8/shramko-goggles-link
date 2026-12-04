@@ -17,6 +17,7 @@ import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.View;
@@ -33,11 +34,26 @@ public final class MainActivity extends Activity {
     private static final int WIFI_CAPTURE_REQUEST = 8;
     private static final int EYEPIECE_CAPTURE_REQUEST = 9;
     private static final int EYEPIECE_USB_CAPTURE_REQUEST = 10;
+    private static final long USB_CAPTURE_WAIT_MS = 10_000;
     private static final String USB_PERMISSION = "org.shramko.goggleslink.probe.USB_PERMISSION";
     private static final String USB_HOST_PERMISSION = "org.shramko.goggleslink.probe.USB_HOST_PERMISSION";
+    private static final String USB_ADB_CHECK_PERMISSION = "org.shramko.goggleslink.probe.USB_ADB_CHECK_PERMISSION";
     private final BroadcastReceiver usbPermission = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             UsbManager usb = getSystemService(UsbManager.class);
+            if (USB_ADB_CHECK_PERMISSION.equals(intent.getAction())) {
+                UsbDevice requested = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+                UsbDevice selected = pendingAdbCheckDevice;
+                pendingAdbCheckDevice = null;
+                if (requested != null && requested.equals(selected)
+                        && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                        && usb.hasPermission(requested)) {
+                    verifyAdbAuthorization(usb, selected);
+                } else if (selected != null) {
+                    showHostResult("Geen USB-toestemming voor de ADB-verbindingscontrole.");
+                }
+                return;
+            }
             if (USB_HOST_PERMISSION.equals(intent.getAction())) {
                 UsbDevice requested = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
                 UsbDevice selected = pendingHostDevice;
@@ -45,8 +61,17 @@ public final class MainActivity extends Activity {
                 if (requested != null && requested.equals(selected)
                         && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                         && usb.hasPermission(requested)) {
-                    readHostDevice(usb, selected);
+                    if (pendingUsbCapture) {
+                        pendingUsbCapture = false;
+                        requestUsbCapture(requested.getDeviceName());
+                    } else {
+                        readHostDevice(usb, selected);
+                    }
                 } else {
+                    if (pendingUsbCapture) {
+                        CaptureService.wifiStatus = "Geen USB-toestemming voor de DJI ADB-interface";
+                    }
+                    pendingUsbCapture = false;
                     showHostResult("Geen toestemming om het USB-apparaat te openen.");
                 }
                 return;
@@ -55,7 +80,7 @@ public final class MainActivity extends Activity {
             if (requested != null && requested.equals(EyepieceUsbAccessory.find(usb))
                     && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     && usb.hasPermission(requested)) {
-                requestUsbCapture();
+                requestUsbCapture(null);
             } else {
                 CaptureService.wifiStatus = "Geen toegang tot de Eyepiece USB-bridge";
             }
@@ -65,6 +90,12 @@ public final class MainActivity extends Activity {
     private TextView usbStatusView;
     private TextView hostResultView;
     private UsbDevice pendingHostDevice;
+    private UsbDevice pendingAdbCheckDevice;
+    private boolean checkingAdbAuthorization;
+    private final ConnectionTask adbCheck = new ConnectionTask();
+    private boolean pendingUsbCapture;
+    private String usbCaptureDeviceName;
+    private long usbCaptureDeadline;
     private ProbeDashboard dashboard;
     private Page selectedPage = Page.HOME;
     private final OnBackInvokedCallback backToOverview = () -> openPage(Page.HOME);
@@ -72,6 +103,7 @@ public final class MainActivity extends Activity {
     private EditText eyepieceIp;
     private final Runnable statusTicker = new Runnable() {
         @Override public void run() {
+            if (usbCaptureDeadline != 0) checkUsbCapture();
             showUsbStatus();
             showSessionStatus();
             dashboard.root.postDelayed(this, 1000);
@@ -82,6 +114,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         IntentFilter permissions = new IntentFilter(USB_PERMISSION);
         permissions.addAction(USB_HOST_PERMISSION);
+        permissions.addAction(USB_ADB_CHECK_PERMISSION);
         registerReceiver(usbPermission, permissions, Context.RECEIVER_NOT_EXPORTED);
         dashboard = new ProbeDashboard(this, this::openPage, this::stopCapture);
         usbStatusView = dashboard.addText(Page.USB, "");
@@ -119,11 +152,18 @@ public final class MainActivity extends Activity {
             wifiIp.setText(state.getString("wifiAddress", wifiIp.getText().toString()));
             eyepieceIp.setText(state.getString("eyepieceAddress", eyepieceIp.getText().toString()));
             pendingHostDevice = state.getParcelable("pendingHostDevice", UsbDevice.class);
+            pendingAdbCheckDevice = state.getParcelable("pendingAdbCheckDevice", UsbDevice.class);
+            pendingUsbCapture = state.getBoolean("pendingUsbCapture");
+            usbCaptureDeviceName = state.getString("usbCaptureDeviceName");
+            usbCaptureDeadline = state.getLong("usbCaptureDeadline");
             String hostResult = state.getString("hostResult");
             if (hostResult != null) showHostResult(hostResult);
         }
         openPage(initialPage);
-        if (state == null) onUsbIntent(getIntent());
+        if (state == null) {
+            onUsbIntent(getIntent());
+            prepareStartupAdbCheck();
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -132,6 +172,10 @@ public final class MainActivity extends Activity {
         state.putString("wifiAddress", wifiIp.getText().toString());
         state.putString("eyepieceAddress", eyepieceIp.getText().toString());
         state.putParcelable("pendingHostDevice", pendingHostDevice);
+        state.putParcelable("pendingAdbCheckDevice", pendingAdbCheckDevice);
+        state.putBoolean("pendingUsbCapture", pendingUsbCapture);
+        state.putString("usbCaptureDeviceName", usbCaptureDeviceName);
+        state.putLong("usbCaptureDeadline", usbCaptureDeadline);
         if (hostResultView.getVisibility() == View.VISIBLE) {
             state.putString("hostResult", hostResultView.getText().toString());
         }
@@ -169,10 +213,16 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backToOverview);
         }
         unregisterReceiver(usbPermission);
+        adbCheck.close();
         super.onDestroy();
     }
 
     private void stopCapture() {
+        if (usbCaptureDeadline != 0) {
+            usbCaptureDeadline = 0;
+            CaptureService.wifiStatus = "Wachten op USB gestopt";
+            showSessionStatus();
+        }
         if (stopService(new Intent(this, CaptureService.class))) {
             CaptureService.wifiStatus = "Schermdeling gestopt";
             showSessionStatus();
@@ -202,6 +252,7 @@ public final class MainActivity extends Activity {
     }
 
     private void requestNetworkCapture(EditText address, String preference, int request) {
+        usbCaptureDeadline = 0;
         stopService(new Intent(this, CaptureService.class));
         getPreferences(MODE_PRIVATE).edit().putString(preference, address.getText().toString().trim()).apply();
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
@@ -209,20 +260,128 @@ public final class MainActivity extends Activity {
     }
 
     private void prepareUsbCapture() {
+        if (pendingHostDevice != null) return;
+        if (pendingAdbCheckDevice != null || checkingAdbAuthorization) {
+            showHostResult("Wacht tot de ADB-verbindingscontrole klaar is.");
+            return;
+        }
+        usbCaptureDeadline = SystemClock.elapsedRealtime() + USB_CAPTURE_WAIT_MS;
+        CaptureService.wifiStatus = "Wacht op de DJI ADB-interface of het Eyepiece USB-accessoire…";
+        checkUsbCapture();
+        showSessionStatus();
+    }
+
+    private void checkUsbCapture() {
+        if (usbCaptureDeadline == 0) return;
+        if (SystemClock.elapsedRealtime() >= usbCaptureDeadline) {
+            usbCaptureDeadline = 0;
+            CaptureService.wifiStatus = "Geen DJI ADB-interface of Eyepiece USB-accessoire gevonden binnen 10 seconden.";
+            return;
+        }
         UsbManager usb = getSystemService(UsbManager.class);
+        UsbDevice[] adbDevices = usb.getDeviceList().values().stream()
+                .filter(UsbAdbBridge::hasAdbInterface)
+                .sorted(Comparator.comparing(UsbDevice::getDeviceName))
+                .toArray(UsbDevice[]::new);
+        if (adbDevices.length > 0) {
+            usbCaptureDeadline = 0;
+            if (adbDevices.length == 1) {
+                prepareAdbCapture(usb, adbDevices[0]);
+            } else {
+                String[] labels = new String[adbDevices.length];
+                for (int i = 0; i < adbDevices.length; i++) {
+                    labels[i] = hostDeviceLabel(adbDevices[i]) + " (" + adbDevices[i].getDeviceName() + ")";
+                }
+                CaptureService.wifiStatus = "Kies de DJI USB-verbinding.";
+                new AlertDialog.Builder(this).setTitle("Kies de DJI USB-verbinding")
+                        .setItems(labels, (dialog, index) -> prepareAdbCapture(usb, adbDevices[index]))
+                        .setOnCancelListener(dialog -> CaptureService.wifiStatus = "USB-proef geannuleerd")
+                        .show();
+            }
+            return;
+        }
         UsbAccessory accessory = EyepieceUsbAccessory.find(usb);
-        if (accessory == null) {
-            CaptureService.wifiStatus = hasDjiAccessory(usb)
-                    ? "DJI USB-aansluiting herkend. Voor beeld via USB moet Eyepiece op de bril draaien."
-                    : "Eyepiece USB-bridge niet gevonden. Start de bridge aan de hostkant.";
-        } else if (usb.hasPermission(accessory)) {
-            requestUsbCapture();
+        if (accessory == null) return;
+        usbCaptureDeadline = 0;
+        if (usb.hasPermission(accessory)) {
+            requestUsbCapture(null);
         } else {
+            CaptureService.wifiStatus = "Wacht op USB-toestemming voor het Eyepiece-accessoire";
             PendingIntent permission = PendingIntent.getBroadcast(this, 0,
                     new Intent(USB_PERMISSION).setPackage(getPackageName()),
                     PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
             usb.requestPermission(accessory, permission);
         }
+    }
+
+    private void prepareAdbCapture(UsbManager usb, UsbDevice selected) {
+        UsbDevice adb = usb.getDeviceList().get(selected.getDeviceName());
+        if (!selected.equals(adb) || !UsbAdbBridge.hasAdbInterface(adb)) {
+            CaptureService.wifiStatus = "De gekozen DJI ADB-interface is verdwenen. Start de USB-proef opnieuw.";
+            return;
+        }
+        try {
+            if (usb.hasPermission(adb)) {
+                requestUsbCapture(adb.getDeviceName());
+            } else {
+                CaptureService.wifiStatus = "Wacht op USB-toestemming voor de DJI ADB-interface";
+                pendingHostDevice = adb;
+                pendingUsbCapture = true;
+                PendingIntent permission = PendingIntent.getBroadcast(this, 1,
+                        new Intent(USB_HOST_PERMISSION).setPackage(getPackageName()),
+                        PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
+                usb.requestPermission(adb, permission);
+            }
+        } catch (SecurityException e) {
+            pendingHostDevice = null;
+            pendingUsbCapture = false;
+            CaptureService.wifiStatus = "Android geeft de app geen toegang tot de gekozen DJI ADB-interface.";
+        }
+    }
+
+    private void prepareStartupAdbCheck() {
+        if (usbCaptureDeadline != 0 || pendingHostDevice != null || pendingAdbCheckDevice != null
+                || checkingAdbAuthorization) return;
+        UsbManager usb = getSystemService(UsbManager.class);
+        UsbDevice[] devices = usb.getDeviceList().values().stream()
+                .filter(UsbAdbBridge::hasAdbInterface)
+                .limit(2)
+                .toArray(UsbDevice[]::new);
+        if (devices.length != 1) return;
+        UsbDevice selected = devices[0];
+        if (usb.hasPermission(selected)) {
+            verifyAdbAuthorization(usb, selected);
+            return;
+        }
+        pendingAdbCheckDevice = selected;
+        PendingIntent permission = PendingIntent.getBroadcast(this, 2,
+                new Intent(USB_ADB_CHECK_PERMISSION).setPackage(getPackageName()),
+                PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
+        try {
+            usb.requestPermission(selected, permission);
+        } catch (SecurityException error) {
+            pendingAdbCheckDevice = null;
+            showHostResult("Android geeft de app geen toegang tot de gekozen DJI ADB-interface.");
+        }
+    }
+
+    private void verifyAdbAuthorization(UsbManager usb, UsbDevice selected) {
+        checkingAdbAuthorization = true;
+        showHostResult("Controleert DJI USB-ADB. Bevestig zo nodig de RSA-sleutel op de bril.");
+        adbCheck.check(() -> {
+            String result;
+            try {
+                UsbAdbBridge.verifyAuthorization(getApplicationContext(), usb, selected.getDeviceName());
+                result = "DJI USB-ADB geautoriseerd.";
+            } catch (Exception error) {
+                result = "ADB-verbindingscontrole mislukt: " + error.getMessage();
+            }
+            String message = result;
+            runOnUiThread(() -> {
+                checkingAdbAuthorization = false;
+                if (!isDestroyed()) showHostResult(message);
+            });
+        });
     }
 
     private void chooseHostDevice() {
@@ -330,7 +489,9 @@ public final class MainActivity extends Activity {
         Log.i("GogglesProbe", message);
     }
 
-    private void requestUsbCapture() {
+    private void requestUsbCapture(String deviceName) {
+        usbCaptureDeviceName = deviceName;
+        CaptureService.wifiStatus = "Wacht op toestemming voor schermdeling";
         stopService(new Intent(this, CaptureService.class));
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
         startActivityForResult(manager.createScreenCaptureIntent(), EYEPIECE_USB_CAPTURE_REQUEST);
@@ -345,6 +506,14 @@ public final class MainActivity extends Activity {
         }
         inspect();
         onUsbIntent(intent);
+        if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())
+                || UsbManager.ACTION_USB_ACCESSORY_ATTACHED.equals(intent.getAction())) {
+            if (usbCaptureDeadline != 0) {
+                checkUsbCapture();
+            } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
+                prepareStartupAdbCheck();
+            }
+        }
     }
 
     private void onUsbIntent(Intent intent) {
@@ -391,9 +560,11 @@ public final class MainActivity extends Activity {
         } else if (hasDjiAccessory(usb)) {
             message = "DJI-verbinding herkend. De Eyepiece USB-ontvanger is nog niet beschikbaar.";
         } else {
+            boolean adbDevice = UsbAdbBridge.find(usb) != null;
             boolean djiDevice = usb.getDeviceList().values().stream()
                     .anyMatch(d -> d.getVendorId() == 0x2ca3 && d.getProductId() == 0x0020);
-            message = djiDevice ? "DJI USB-apparaat gevonden. De Eyepiece USB-ontvanger is nog niet beschikbaar."
+            message = adbDevice ? "DJI ADB-interface gevonden. Start Eyepiece via USB om te verbinden."
+                    : djiDevice ? "DJI USB-apparaat gevonden. De Eyepiece USB-ontvanger is nog niet beschikbaar."
                     : "Geen DJI- of Eyepiece-verbinding gevonden.";
         }
         String label = "USB · " + message;
@@ -438,6 +609,7 @@ public final class MainActivity extends Activity {
                         .append(iface.getEndpointCount()).append('\n');
             }
         }
+        if (UsbAdbBridge.find(usb) != null) report.append("DJI ADB-interface gevonden voor USB-Eyepiece.\n");
         if (!found) report.append("Geen DJI USB-hostapparaat zichtbaar (normaal wanneer de OTG-adapter aan de goggles zit).\n");
         report.append("\nH.264-encoders:\n");
         for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
@@ -456,6 +628,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        String deviceName = null;
+        if (requestCode == EYEPIECE_USB_CAPTURE_REQUEST) {
+            deviceName = usbCaptureDeviceName;
+            usbCaptureDeviceName = null;
+            if (resultCode != RESULT_OK || data == null) {
+                CaptureService.wifiStatus = "USB-proef geannuleerd";
+            }
+        }
         if ((requestCode != WIFI_CAPTURE_REQUEST && requestCode != EYEPIECE_CAPTURE_REQUEST
                 && requestCode != EYEPIECE_USB_CAPTURE_REQUEST)
                 || resultCode != RESULT_OK || data == null) return;
@@ -469,6 +649,7 @@ public final class MainActivity extends Activity {
             service.putExtra(CaptureService.EYEPIECE_MODE, true);
             if (requestCode == EYEPIECE_USB_CAPTURE_REQUEST) {
                 service.putExtra(CaptureService.EYEPIECE_USB, true);
+                service.putExtra(CaptureService.EYEPIECE_USB_DEVICE_NAME, deviceName);
             } else {
                 service.putExtra(CaptureService.EYEPIECE_TARGET_IP, eyepieceIp.getText().toString().trim());
             }
