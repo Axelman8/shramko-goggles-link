@@ -128,6 +128,25 @@ final class ProbeDashboard {
         return view;
     }
 
+    TextView addMetrics(Page page, String heading, String initialText) {
+        LinearLayout panel = new LinearLayout(context);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        panel.setBackground(rounded(SURFACE, OUTLINE));
+        TextView title = label(heading, 17, ACCENT);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setAccessibilityHeading(true);
+        panel.addView(title);
+        TextView metrics = label(initialText, 15, TEXT);
+        metrics.setPadding(0, dp(8), 0, 0);
+        metrics.setTextIsSelectable(true);
+        // Do not announce a changing statistics block every second to screen readers.
+        metrics.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        panel.addView(metrics);
+        append(pages.get(page), panel);
+        return metrics;
+    }
+
     EditText addAddress(Page page, String fieldLabel, String hint) {
         EditText field = new EditText(context);
         field.setId(View.generateViewId());

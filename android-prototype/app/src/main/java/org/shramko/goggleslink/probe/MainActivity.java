@@ -63,6 +63,7 @@ public final class MainActivity extends Activity {
     };
     private TextView status;
     private TextView usbStatusView;
+    private TextView wifiDiagnosticsView;
     private TextView hostResultView;
     private UsbDevice pendingHostDevice;
     private ProbeDashboard dashboard;
@@ -74,6 +75,7 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             showUsbStatus();
             showSessionStatus();
+            showWirelessDiagnostics();
             dashboard.root.postDelayed(this, 1000);
         }
     };
@@ -99,6 +101,13 @@ public final class MainActivity extends Activity {
         if (getIntent().hasExtra("wifi_ip")) wifiIp.setText(getIntent().getStringExtra("wifi_ip"));
         dashboard.addAction(Page.WIRELESS, "Start draadloos scherm", true,
                 () -> requestNetworkCapture(wifiIp, "goggles_ip", WIFI_CAPTURE_REQUEST));
+        wifiDiagnosticsView = dashboard.addMetrics(Page.WIRELESS, "Meting in de telefoon", "Nog geen meting");
+        dashboard.addText(Page.WIRELESS,
+                "Dit meet de Android-zender. De totale beeldvertraging tot in de bril wordt niet automatisch gemeten.");
+        dashboard.addAction(Page.WIRELESS, "Toon meetbeeld", false,
+                () -> startActivity(new Intent(this, LatencyPatternActivity.class)));
+        dashboard.addText(Page.WIRELESS,
+                "Start eerst schermdeling en kies bij Android deze app of het hele scherm. Open daarna het meetbeeld om de teller op de telefoon en in de bril te vergelijken.");
 
         dashboard.addText(Page.NETWORK, "Start eerst de Eyepiece-ontvanger op de Goggles en gebruik daarna het lokale IP-adres.");
         eyepieceIp = dashboard.addAddress(Page.NETWORK, "Eyepiece-adres", "Lokaal IP-adres");
@@ -150,6 +159,7 @@ public final class MainActivity extends Activity {
         }
         selectedPage = page;
         if (page == Page.DIAGNOSIS) inspect();
+        if (page == Page.WIRELESS) showWirelessDiagnostics();
         dashboard.show(page);
     }
 
@@ -182,6 +192,13 @@ public final class MainActivity extends Activity {
     private void showSessionStatus() {
         String label = "Sessie · " + CaptureService.wifiStatus;
         if (!label.contentEquals(dashboard.sessionStatus.getText())) dashboard.sessionStatus.setText(label);
+    }
+
+    private void showWirelessDiagnostics() {
+        if (selectedPage != Page.WIRELESS || wifiDiagnosticsView == null) return;
+        String text = CaptureService.wifiDiagnostics;
+        if (text == null || text.isEmpty()) text = "Nog geen draadloze meting. Start schermdeling.";
+        if (!text.contentEquals(wifiDiagnosticsView.getText())) wifiDiagnosticsView.setText(text);
     }
 
     private void discoverGoggles() {
