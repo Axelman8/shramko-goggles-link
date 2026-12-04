@@ -1,5 +1,20 @@
 # Android Goggles 3 proef
 
+## Draadloze meting in APK 0.10
+
+De debugversie **Goggles WiFi meting** kan naast de bestaande app worden geïnstalleerd. Draadloos scherm toont nu encoder- en wachtrijmetingen en heeft een meetbeeld met een lopende teller. Wachtende video ouder dan 150 ms wordt bij verwerking overgeslagen; na verlies hervat de stream vanaf een sleutelbeeld. Dit begrenst achterstand in de app, maar is geen garantie voor de totale vertraging in de Goggles. De wijzigingen zijn nog niet op echte Goggles getest. Zie [installatie, uitleg en vergelijkingsproef](WIFI_TEST_NL.md).
+
+De onderstaande eerdere proeven blijven historische resultaten van eerdere versies.
+
+Voor controle van de draadloze wijzigingen, vanuit `android-prototype/`:
+
+```bash
+python tools/run_wireless_selftest.py
+gradle :app:assembleDebug :app:lintDebug
+```
+
+De Java-tests controleren de videowachtrij, HTTP-herverbinding, afgebroken socketwrites en sessie-eigenaarschap bij snel stoppen/starten. Hiervoor zijn geen Goggles nodig. De debug-APK gebruikt app-ID `org.shramko.goggleslink.probe.wifitest`; de release-app houdt zijn bestaande app-ID.
+
 Dit is een Android 16+ proef-app met twee routes. Voor de USB-meting herkent hij de DJI Android Open Accessory-verbinding met de OTG-adapter aan de goggles, zonder die verbinding te openen of commando's te sturen. Hij toont ook DJI USB-hostapparaten met ID `2ca3:0020` als die aanwezig zijn en controleert de H.264-encoders. Een USB-aansluitmelding voor die ID opent de app en logt de gebeurtenis ook als het apparaat snel weer verdwijnt.
 
 Vanaf APK 0.9 heeft het overzicht vier tegels. Open **Draadloos scherm** voor DJI Wireless Streaming, **Eyepiece via USB** voor de kabelproef en USB-hosttest, **Eyepiece via netwerk** voor een actieve Eyepiece-ontvanger, of **Diagnose** voor details over de verbinding en encoder. De sessiemelding en **Stop schermdeling** staan onderaan.

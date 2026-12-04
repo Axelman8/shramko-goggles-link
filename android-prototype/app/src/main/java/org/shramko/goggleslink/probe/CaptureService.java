@@ -16,10 +16,15 @@ import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.IBinder;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.io.ByteArrayOutputStream;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class CaptureService extends Service {
     public static final String RESULT_CODE = "result_code";
@@ -30,8 +35,15 @@ public final class CaptureService extends Service {
     public static final String EYEPIECE_TARGET_IP = "eyepiece_target_ip";
     public static final String EYEPIECE_USB = "eyepiece_usb";
     private static final String TAG = "GogglesProbe";
+    private static final RendererCommandCoordinator WIRELESS_COMMANDS = new RendererCommandCoordinator();
+    // Accessed only on the main thread, including all posted status publications.
+    private static Object activeStatusOwner;
     public static volatile String wifiStatus = "niet gestart";
+    public static volatile String wifiDiagnostics = "Start draadloos scherm om in de telefoon te meten.";
     private volatile boolean running;
+    private final Object wirelessOwner = new Object();
+    private final Object statusOwner = new Object();
+    private boolean destroyed;
     private boolean wifiMode;
     private boolean eyepieceMode;
     private boolean eyepieceUsb;
@@ -48,19 +60,50 @@ public final class CaptureService extends Service {
     private volatile DlnaCast goggles;
     private final MpegTsMuxer muxer = new MpegTsMuxer();
     private byte[] eyepieceCodecConfig = new byte[0];
+    private final AtomicLong encodedFrames = new AtomicLong();
+    private final AtomicLong encodedBytes = new AtomicLong();
+    private final Handler diagnosticsHandler = new Handler(Looper.getMainLooper());
+    private long previousDiagnosticAt;
+    private long previousDiagnosticFrames;
+    private long previousDiagnosticBytes;
+    private final Runnable diagnosticsTicker = new Runnable() {
+        @Override public void run() {
+            if (destroyed || activeStatusOwner != statusOwner || !running || !wifiMode) return;
+            long now = SystemClock.elapsedRealtime();
+            long frames = encodedFrames.get();
+            long bytes = encodedBytes.get();
+            long duration = Math.max(1, now - previousDiagnosticAt);
+            double fps = (frames - previousDiagnosticFrames) * 1000.0 / duration;
+            double mbps = (bytes - previousDiagnosticBytes) * 8.0 / (duration * 1000.0);
+            LiveTsServer server = liveServer;
+            wifiDiagnostics = String.format(Locale.forLanguageTag("nl-NL"),
+                    "Encoder: %.1f beelden/s · %.2f Mbit/s\n", fps, mbps)
+                    + (server == null ? "Wacht op de videostreamverbinding." : server.diagnostics());
+            previousDiagnosticAt = now;
+            previousDiagnosticFrames = frames;
+            previousDiagnosticBytes = bytes;
+            diagnosticsHandler.postDelayed(this, 1000);
+        }
+    };
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (running) {
             updateWifiStatus("Stop eerst de lopende schermtest");
             return START_NOT_STICKY;
         }
+        activeStatusOwner = statusOwner;
         wifiMode = intent.getBooleanExtra(WIFI_MODE, false);
         eyepieceMode = intent.getBooleanExtra(EYEPIECE_MODE, false);
         eyepieceUsb = intent.getBooleanExtra(EYEPIECE_USB, false);
         wifiTargetIp = intent.getStringExtra(WIFI_TARGET_IP);
         eyepieceTargetIp = intent.getStringExtra(EYEPIECE_TARGET_IP);
+        if (wifiMode) wifiDiagnostics = "Draadloze schermdeling wordt gestart…";
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("capture", "Schermcodering", NotificationManager.IMPORTANCE_LOW));
         Notification notice = new Notification.Builder(this, "capture")
@@ -80,7 +123,7 @@ public final class CaptureService extends Service {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, wifiMode ? 30 : 60);
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, eyepieceMode ? 1 : 3);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, wifiMode || eyepieceMode ? 1 : 3);
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
             if (eyepieceMode) {
                 format.setInteger(MediaFormat.KEY_PROFILE,
@@ -102,6 +145,10 @@ public final class CaptureService extends Service {
             drain = new Thread(this::drainEncoder, "H264-drain");
             drain.start();
             if (wifiMode) {
+                previousDiagnosticAt = SystemClock.elapsedRealtime();
+                previousDiagnosticFrames = encodedFrames.get();
+                previousDiagnosticBytes = encodedBytes.get();
+                diagnosticsHandler.postDelayed(diagnosticsTicker, 1000);
                 updateWifiStatus("Zoekt Goggles 3 op wifi");
                 discovery = new Thread(this::startWireless, "GogglesWifiDiscovery");
                 discovery.start();
@@ -119,25 +166,39 @@ public final class CaptureService extends Service {
     }
 
     private void updateWifiStatus(String value) {
-        wifiStatus = value;
-        Log.i(TAG, "WiFi: " + value);
-        Notification notice = new Notification.Builder(this, "capture")
-                .setContentTitle("Goggles Link proef")
-                .setContentText(value)
-                .setSmallIcon(android.R.drawable.ic_menu_camera).build();
-        getSystemService(NotificationManager.class).notify(1, notice);
+        diagnosticsHandler.post(() -> {
+            // Check at publication, not just before a worker enqueues the update.
+            if (destroyed || activeStatusOwner != statusOwner || !running) return;
+            wifiStatus = value;
+            Log.i(TAG, "WiFi: " + value);
+            Notification notice = new Notification.Builder(this, "capture")
+                    .setContentTitle("Goggles Link proef")
+                    .setContentText(value)
+                    .setSmallIcon(android.R.drawable.ic_menu_camera).build();
+            getSystemService(NotificationManager.class).notify(1, notice);
+        });
     }
 
     private void startWireless() {
         try {
             DlnaCast target = DlnaCast.discover(this, wifiTargetIp);
             if (!running) return;
-            goggles = target;
-            updateWifiStatus(target.name + " gevonden; start videostream");
             LiveTsServer server = new LiveTsServer(target.address, this::requestKeyframe);
-            if (!running) { server.close(); return; }
-            liveServer = server;
-            target.start(server.mediaUrl);
+            boolean cancelled;
+            synchronized (this) {
+                cancelled = !running;
+                if (!cancelled) {
+                    goggles = target;
+                    liveServer = server;
+                }
+            }
+            if (cancelled) { server.close(); return; }
+            updateWifiStatus(target.name + " gevonden; start videostream");
+            // Coordinate different DlnaCast/service instances by renderer address.
+            // Network commands hold only the coordinator's private renderer lock.
+            boolean started = WIRELESS_COMMANDS.start(target.address.getHostAddress(), wirelessOwner,
+                    () -> running, () -> target.start(server.mediaUrl));
+            if (!started) { server.close(); return; }
             if (running) updateWifiStatus(server.isReading()
                     ? "Goggles halen video op; controleer beeld in bril"
                     : "Wacht op videovraag van Goggles");
@@ -170,6 +231,7 @@ public final class CaptureService extends Service {
     }
 
     private void requestKeyframe() {
+        if (!running) return;
         try {
             Bundle params = new Bundle();
             params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
@@ -179,7 +241,7 @@ public final class CaptureService extends Service {
 
     private void drainEncoder() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        long frames = 0, bytes = 0, started = System.currentTimeMillis();
+        long frames = 0, bytes = 0, started = SystemClock.elapsedRealtime();
         while (running) {
             try {
                 int index = encoder.dequeueOutputBuffer(info, 200_000);
@@ -197,10 +259,14 @@ public final class CaptureService extends Service {
                             eyepieceCodecConfig = annexB;
                         } else {
                             frames++;
+                            if (wifiMode && annexB.length > 0) {
+                                encodedFrames.incrementAndGet();
+                                encodedBytes.addAndGet(data.length);
+                            }
                             LiveTsServer server = liveServer;
                             if (server != null && annexB.length > 0) {
                                 boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                                server.publish(muxer.frame(annexB, info.presentationTimeUs, key));
+                                server.publish(muxer.frame(annexB, info.presentationTimeUs, key), key);
                             }
                             EyepieceClient client = eyepieceClient;
                             if (client != null && annexB.length > 0) {
@@ -226,7 +292,7 @@ public final class CaptureService extends Service {
                     muxer.setCodecConfig(codecConfig);
                     eyepieceCodecConfig = codecConfig;
                 }
-                long now = System.currentTimeMillis();
+                long now = SystemClock.elapsedRealtime();
                 if (now - started >= 5000) {
                     Log.i(TAG, "H.264 buffers=" + frames + " bytes=" + bytes + " in " + (now - started) + " ms");
                     frames = bytes = 0; started = now;
@@ -257,16 +323,33 @@ public final class CaptureService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroyed = true;
+        diagnosticsHandler.removeCallbacksAndMessages(null);
         EyepieceClient client;
+        LiveTsServer server;
+        DlnaCast target;
         synchronized (this) {
             running = false;
             client = eyepieceClient;
+            eyepieceClient = null;
+            server = liveServer;
+            liveServer = null;
+            target = goggles;
+            goggles = null;
         }
-        LiveTsServer server = liveServer;
         if (server != null) server.close();
         if (client != null) client.close();
-        DlnaCast target = goggles;
-        if (target != null) new Thread(target::stop, "GogglesWifiStop").start();
+        if (target != null) new Thread(() -> {
+            try {
+                WIRELESS_COMMANDS.stop(target.address.getHostAddress(), wirelessOwner, target::stop);
+            } catch (Exception e) {
+                Log.w(TAG, "Draadloos stoppen mislukt: " + e.getMessage());
+            }
+        }, "GogglesWifiStop").start();
+        if (activeStatusOwner == statusOwner) {
+            if (wifiMode) wifiDiagnostics = "Schermdeling gestopt. Laatste meting:\n" + wifiDiagnostics;
+            activeStatusOwner = null;
+        }
         if (discovery != null) discovery.interrupt();
         if (drain != null) { drain.interrupt(); try { drain.join(1000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); } }
         if (display != null) display.release();

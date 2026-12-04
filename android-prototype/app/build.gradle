@@ -7,8 +7,15 @@ android {
         applicationId 'org.shramko.goggleslink.probe'
         minSdk 36
         targetSdk 36
-        versionCode 9
-        versionName '0.9-tegels'
+        versionCode 10
+        versionName '0.10-wifi-meting'
+        resValue 'string', 'app_name', 'Goggles WiFi proef'
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.wifitest'
+            resValue 'string', 'app_name', 'Goggles WiFi meting'
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
